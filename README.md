@@ -8,7 +8,7 @@ the chat you started a few minutes ago. This puts your **10 most recent sessions
 all folders**, one click away in the menu bar, with their status.
 
 ```
-✳︎ 🟢1 🔵2                      ← menu-bar icon: 1 working, 2 done but unread
+[✳] 🟢1 🟡1 🔵2                ← orange badge + counts: working, needs you, done but unread
 ─────────────────────────────────────────────
 🟢  Fix flaky test            my-repo · now   ⌘1
 🔵  Review MR findings        infracode · 5m  ⌘2
@@ -17,7 +17,7 @@ all folders**, one click away in the menu bar, with their status.
 ```
 
 - Click a row (or press its number) to jump to that session in the Claude app.
-- Status: 🟢 working · 🟠 needs you · 🔵 done, unread · ⚪️ idle
+- Status: 🟢 working · 🟡 needs you · 🔵 done, unread · ⚪️ idle
 - Refreshes every 5 seconds and whenever you open the menu.
 
 ## Install

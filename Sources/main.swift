@@ -13,7 +13,7 @@ enum Status: String {
     var dot: String {
         switch self {
         case .working: return "🟢"
-        case .needsYou: return "🟠"
+        case .needsYou: return "🟡"
         case .unread: return "🔵"
         case .idle: return "⚪️"
         }
@@ -77,6 +77,24 @@ func ago(_ ms: Double) -> String {
     return "\(s / 86400)d"
 }
 
+/// Menu-bar badge: an orange rounded square with a white ✳ (drawn here, not a logo file).
+let badge: NSImage = {
+    let size = NSSize(width: 18, height: 18)
+    let img = NSImage(size: size, flipped: false) { rect in
+        NSColor(srgbRed: 0.851, green: 0.467, blue: 0.341, alpha: 1).setFill()  // #D97757
+        NSBezierPath(roundedRect: rect.insetBy(dx: 1, dy: 1), xRadius: 4.5, yRadius: 4.5).fill()
+        let glyph = NSAttributedString(string: "✳", attributes: [
+            .font: NSFont.systemFont(ofSize: 12, weight: .bold),
+            .foregroundColor: NSColor.white,
+        ])
+        let g = glyph.size()
+        glyph.draw(at: NSPoint(x: (rect.width - g.width) / 2, y: (rect.height - g.height) / 2))
+        return true
+    }
+    img.isTemplate = false
+    return img
+}()
+
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let menu = NSMenu()
@@ -96,10 +114,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func refresh() {
         let sessions = loadSessions()
         let working = sessions.filter { $0.status == .working }.count
-        let attention = sessions.filter { $0.status == .needsYou || $0.status == .unread }.count
-        var label = "✳︎"
+        let needsYou = sessions.filter { $0.status == .needsYou }.count
+        let unread = sessions.filter { $0.status == .unread }.count
+        var label = ""
         if working > 0 { label += " 🟢\(working)" }
-        if attention > 0 { label += " 🔵\(attention)" }
+        if needsYou > 0 { label += " 🟡\(needsYou)" }
+        if unread > 0 { label += " 🔵\(unread)" }
+        item.button?.image = badge
+        item.button?.imagePosition = .imageLeading
         item.button?.title = label
 
         menu.removeAllItems()
@@ -127,7 +149,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(mi)
         }
         menu.addItem(.separator())
-        let legend = NSMenuItem(title: "🟢 working  🟠 needs you  🔵 done, unread  ⚪️ idle", action: nil, keyEquivalent: "")
+        let legend = NSMenuItem(title: "🟢 working  🟡 needs you  🔵 done, unread  ⚪️ idle", action: nil, keyEquivalent: "")
         legend.isEnabled = false
         menu.addItem(legend)
         menu.addItem(NSMenuItem(title: "Quit Claude Menubar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
