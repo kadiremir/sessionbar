@@ -95,36 +95,104 @@ let badge: NSImage = {
     return img
 }()
 
+/// A round status dot drawn as an image, so it can be faded for blinking (emoji can't).
+func dotImage(_ status: Status, faded: Bool = false) -> NSImage {
+    let img = NSImage(size: NSSize(width: 10, height: 10), flipped: false) { rect in
+        let path = NSBezierPath(ovalIn: rect.insetBy(dx: 1, dy: 1))
+        let color: NSColor
+        switch status {
+        case .working: color = .systemGreen
+        case .needsYou: color = .systemYellow
+        case .unread: color = .systemBlue
+        case .idle: color = .clear
+        }
+        color.withAlphaComponent(faded ? 0.2 : 1).setFill()
+        path.fill()
+        if status == .idle {
+            NSColor.secondaryLabelColor.setStroke()
+            path.lineWidth = 1
+            path.stroke()
+        }
+        return true
+    }
+    return img
+}
+
+func dot(_ status: Status, faded: Bool = false, font: NSFont) -> NSAttributedString {
+    let a = NSTextAttachment()
+    a.image = dotImage(status, faded: faded)
+    a.bounds = NSRect(x: 0, y: (font.capHeight - 10) / 2, width: 10, height: 10)
+    return NSAttributedString(attachment: a)
+}
+
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let menu = NSMenu()
     var timer: Timer?
+    var blinkTimer: Timer?
+    var blinkOn = true
+    var sessions: [Session] = []
+    var rows: [(NSMenuItem, Session)] = []
 
     func applicationDidFinishLaunching(_ n: Notification) {
         menu.delegate = self
         item.menu = menu
+        item.button?.image = badge
+        item.button?.imagePosition = .imageLeading
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: refreshSeconds, repeats: true) { [weak self] _ in
             self?.refresh()
         }
+        // Blink the green "working" dot; .common keeps it going while the menu is open.
+        let blink = Timer(timeInterval: 0.6, repeats: true) { [weak self] _ in self?.blink() }
+        RunLoop.main.add(blink, forMode: .common)
+        blinkTimer = blink
     }
 
     func menuWillOpen(_ m: NSMenu) { refresh() }
 
+    var anyWorking: Bool { sessions.contains { $0.status == .working } }
+
+    func blink() {
+        guard anyWorking else {
+            if !blinkOn { blinkOn = true; drawTitle() }
+            return
+        }
+        blinkOn.toggle()
+        drawTitle()
+        for (mi, s) in rows where s.status == .working { mi.attributedTitle = rowTitle(s) }
+    }
+
+    func drawTitle() {
+        let font = NSFont.menuBarFont(ofSize: 0)
+        let t = NSMutableAttributedString()
+        for status in [Status.working, .needsYou, .unread] {
+            let n = sessions.filter { $0.status == status }.count
+            guard n > 0 else { continue }
+            t.append(NSAttributedString(string: " ", attributes: [.font: font]))
+            t.append(dot(status, faded: status == .working && !blinkOn, font: font))
+            t.append(NSAttributedString(string: "\u{2009}\(n)", attributes: [.font: font]))
+        }
+        item.button?.attributedTitle = t
+    }
+
+    func rowTitle(_ s: Session) -> NSAttributedString {
+        let font = NSFont.menuFont(ofSize: 0)
+        let t = NSMutableAttributedString(attributedString:
+            dot(s.status, faded: s.status == .working && !blinkOn, font: font))
+        t.append(NSAttributedString(string: "  \(s.title)", attributes: [.font: font]))
+        t.append(NSAttributedString(
+            string: "   \(s.folder) · \(ago(s.lastTouched))",
+            attributes: [.font: NSFont.menuFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]))
+        return t
+    }
+
     func refresh() {
-        let sessions = loadSessions()
-        let working = sessions.filter { $0.status == .working }.count
-        let needsYou = sessions.filter { $0.status == .needsYou }.count
-        let unread = sessions.filter { $0.status == .unread }.count
-        var label = ""
-        if working > 0 { label += " 🟢\(working)" }
-        if needsYou > 0 { label += " 🟡\(needsYou)" }
-        if unread > 0 { label += " 🔵\(unread)" }
-        item.button?.image = badge
-        item.button?.imagePosition = .imageLeading
-        item.button?.title = label
+        sessions = loadSessions()
+        drawTitle()
 
         menu.removeAllItems()
+        rows = []
         let header = NSMenuItem(title: "Recent Claude sessions", action: nil, keyEquivalent: "")
         header.isEnabled = false
         menu.addItem(header)
@@ -139,19 +207,22 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             mi.target = self
             mi.representedObject = s.id
             mi.toolTip = "\(s.status.rawValue) · \(s.folder)"
-            let t = NSMutableAttributedString(
-                string: "\(s.status.dot)  \(s.title)",
-                attributes: [.font: NSFont.menuFont(ofSize: 0)])
-            t.append(NSAttributedString(
-                string: "   \(s.folder) · \(ago(s.lastTouched))",
-                attributes: [.font: NSFont.menuFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]))
-            mi.attributedTitle = t
+            mi.attributedTitle = rowTitle(s)
             menu.addItem(mi)
+            rows.append((mi, s))
         }
         menu.addItem(.separator())
-        let legend = NSMenuItem(title: "🟢 working  🟡 needs you  🔵 done, unread  ⚪️ idle", action: nil, keyEquivalent: "")
-        legend.isEnabled = false
-        menu.addItem(legend)
+        let legendFont = NSFont.menuFont(ofSize: 11)
+        let legend = NSMutableAttributedString()
+        for status in [Status.working, .needsYou, .unread, .idle] {
+            legend.append(dot(status, font: legendFont))
+            legend.append(NSAttributedString(string: " \(status.rawValue.lowercased())   ",
+                attributes: [.font: legendFont, .foregroundColor: NSColor.secondaryLabelColor]))
+        }
+        let legendItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        legendItem.attributedTitle = legend
+        legendItem.isEnabled = false
+        menu.addItem(legendItem)
         menu.addItem(NSMenuItem(title: "Quit Claude Menubar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
     }
 
