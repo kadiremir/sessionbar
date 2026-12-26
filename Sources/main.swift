@@ -8,6 +8,9 @@ import SwiftUI
 let refreshSeconds = 5.0
 let cornerRadius: CGFloat = 18
 
+/// Session records are read on this queue, one read at a time.
+let sessionLoader = DispatchQueue(label: "sessionbar.sessions", qos: .userInitiated)
+
 final class Panel: NSPanel {
     override var canBecomeKey: Bool { true }
 }
@@ -32,6 +35,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var panel: Panel!
     var timer: Timer?
     var monitors: [Any] = []
+    var loading = false
     var closing = 0  // counts hides, so a late close does not shut a reopened panel
     let displayAwake = DisplayAwake()
     let popups = DonePopups()
@@ -115,14 +119,25 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func refresh() {
         store.enabled = [.claude: Source.claude.isEnabled, .chatGPT: Source.chatGPT.isEnabled]
-        store.sessions = loadSessions()
         store.usages = loadUsages()
         // Live figures: every 5 minutes in the background, every minute while open.
         refreshLiveUsage(maxAge: panel?.isVisible == true ? 60 : 300) { [weak self] in
             self?.store.usages = loadUsages()
         }
-        updateBadge()
-        watch()
+        // Both apps' records are read off the main thread, one read at a time, so a long
+        // history never makes the menu bar stutter.
+        guard !loading else { return }
+        loading = true
+        sessionLoader.async { [weak self] in
+            let sessions = loadSessions()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.loading = false
+                if self.store.sessions != sessions { self.store.sessions = sessions }
+                self.updateBadge()
+                self.watch()
+            }
+        }
     }
 
     /// Applies the header's switches: holds the display awake while a session is working,
@@ -308,7 +323,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         check("Opening the panel fetched fresh limits", !isFetchingUsage)
         check("The panel's height follows its content", panel.frame.height > 120 && abs(panel.frame.height - height) < 1)
         check("The panel lists what a fresh read of both apps gives",
-              store.sessions.map(\.id) == loadSessions().map(\.id))
+              store.sessions.map(\.id) == sessionLoader.sync { loadSessions() }.map(\.id))
         check("The panel's limit rows are the live figures", store.usages == loadUsages())
         for source in store.sources {
             guard let u = store.usages.first(where: { $0.source == source }) else {
