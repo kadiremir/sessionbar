@@ -1,18 +1,18 @@
 # claude-macos-menubar
 
-Unofficial macOS menu-bar companion for Claude Code sessions in the Claude desktop app.
-Not affiliated with Anthropic.
+Unofficial macOS menu-bar companion for Claude Code sessions in the Claude desktop app,
+and for coding sessions in the ChatGPT desktop app. Not affiliated with Anthropic or OpenAI.
 
 The Claude app's sidebar groups sessions by project folder, which makes it hard to find
 the chat you started a few minutes ago. This puts your **10 most recent sessions, across
-all folders**, one click away in the menu bar, with their status.
+all folders and both apps**, one click away in the menu bar, with their status.
 
 Click the menu bar icon to open a panel:
 
 - **Waiting on you** — sessions that stopped on a question sit on top as a card, with the
   question and an *Answer* button.
-- **Working** and **Recent** — each row shows the project tile, title, folder, git branch
-  and model. A spinning ring means working, a blue badge means finished but not opened yet.
+- **Working** and **Recent** — each row shows the icon of the app it belongs to (Claude or
+  ChatGPT), title, folder, git branch and model. A spinning ring means working, a blue badge means finished but not opened yet.
 - **Filters** — *All*, *Active* (working or waiting on you) and *Unread*.
 - **Keyboard** — `↑` `↓` and `↵`, `⌘1`–`⌘9` to jump, or just type to search. `esc` closes.
 - **Hover a row** to show its folder in Finder or copy its link.
@@ -47,18 +47,28 @@ The figures update while a Claude Code session is running and are dimmed when ol
 
 ## How it works
 
-It reads, never writes, the session records the Claude desktop app keeps in
-`~/Library/Application Support/Claude/claude-code-sessions/`, and opens a session with
-its `claude://claude.ai/epitaxy/<session-id>` deep link.
+Nothing is written to either app's data.
 
-Both are internal details of the Claude app, not a public API, so an app update can
-break this tool. Status is inferred from timestamps in those records, so it is
-approximate: a session waiting on a permission prompt may show as working.
+**Claude** — session records in
+`~/Library/Application Support/Claude/claude-code-sessions/`, opened with
+`claude://claude.ai/epitaxy/<session-id>`. Status is inferred from timestamps in those
+records, so it is approximate: a session waiting on a permission prompt may show as working.
+
+**ChatGPT** — the thread list in `~/.codex/state_<n>.sqlite` (title, folder, branch, model,
+read state), opened with `codex://threads/<thread-id>`. A thread counts as working when
+its session log ends inside a task. Sub-agent threads are left out, and so are the copies
+ChatGPT imports from Claude Code, unless you carried one on in ChatGPT. There is no
+"waiting on you" signal for ChatGPT threads, and ordinary (non-coding) chats are not listed.
+
+App icons are taken from the installed apps at run time; none are bundled.
+
+All of this relies on internal details of both apps, not public APIs, so an app update can
+break it.
 
 Debug: print the session list, or render the panel to a PNG without showing it.
 
 ```sh
-"build/Claude Menubar.app/Contents/MacOS/claude-macos-menubar" --print
+"build/Claude Menubar.app/Contents/MacOS/claude-macos-menubar" --print --chatgpt
 "build/Claude Menubar.app/Contents/MacOS/claude-macos-menubar" --snapshot panel.png --sample-usage
 ```
 

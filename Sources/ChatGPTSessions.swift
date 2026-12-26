@@ -1,0 +1,124 @@
+// Coding sessions of the ChatGPT desktop app (Codex), read from its local state
+// database and session logs under ~/.codex. Nothing there is modified.
+import Foundation
+import SQLite3
+
+let codexHome = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
+
+/// The newest state_<n>.sqlite; the number changes with the app's schema version.
+private func stateDatabase() -> String? {
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: codexHome.path)) ?? []
+    let versions = names.compactMap { n -> (Int, String)? in
+        guard n.hasPrefix("state_"), n.hasSuffix(".sqlite"), let v = Int(n.dropFirst(6).dropLast(7)) else { return nil }
+        return (v, n)
+    }
+    return versions.max { $0.0 < $1.0 }.map { codexHome.appendingPathComponent($0.1).path }
+}
+
+/// Threads ChatGPT imported from Claude Code, with the time of their latest import (seconds).
+/// They duplicate sessions the Claude reader already lists.
+private var importsCache: (stamp: Date, map: [String: Double]) = (.distantPast, [:])
+private func importedThreads() -> [String: Double] {
+    let url = codexHome.appendingPathComponent("external_agent_session_imports.json")
+    guard let stamp = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+    else { return [:] }
+    if stamp == importsCache.stamp { return importsCache.map }
+    var map: [String: Double] = [:]
+    if let data = try? Data(contentsOf: url),
+       let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+       let records = root["records"] as? [[String: Any]] {
+        for r in records {
+            guard let id = r["imported_thread_id"] as? String else { continue }
+            map[id] = max(map[id] ?? 0, num(r["imported_at"]))
+        }
+    }
+    importsCache = (stamp, map)
+    return map
+}
+
+/// Whether the session log ends inside a task: its last task marker is a start, not a
+/// completion or an abort. Only the tail of the log is read.
+private func isWorking(log path: String) -> Bool {
+    guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+          let size = (attrs[.size] as? NSNumber)?.uint64Value,
+          let modified = attrs[.modificationDate] as? Date,
+          let handle = FileHandle(forReadingAtPath: path)
+    else { return false }
+    defer { try? handle.close() }
+    let quiet = Date().timeIntervalSince(modified)
+    if quiet > 3600 { return false }  // a task that wrote nothing for an hour is taken as dead
+    let span: UInt64 = 262_144
+    try? handle.seek(toOffset: size > span ? size - span : 0)
+    guard let data = try? handle.readToEnd() else { return false }
+    let tail = String(decoding: data, as: UTF8.self)
+    func last(_ marker: String) -> String.Index? {
+        tail.range(of: "\"type\":\"\(marker)\"", options: .backwards)?.lowerBound
+    }
+    let ended = [last("task_complete"), last("turn_aborted")].compactMap { $0 }.max()
+    guard let started = last("task_started") else {
+        // No marker this far back: a long task is under way if the log is still being written.
+        return ended == nil && quiet < 120
+    }
+    return ended.map { started > $0 } ?? true
+}
+
+func modelName(_ raw: String?) -> String {
+    guard let raw, !raw.isEmpty else { return "" }
+    return raw.hasPrefix("gpt-") ? "GPT-" + raw.dropFirst(4) : raw
+}
+
+func loadChatGPTSessions() -> [Session] {
+    guard let path = stateDatabase() else { return [] }
+    var db: OpaquePointer?
+    defer { sqlite3_close(db) }
+
+    // Interactive threads only: no archived ones, no empty ones, no sub-agents.
+    let sql = """
+        SELECT t.id, COALESCE(NULLIF(t.name, ''), NULLIF(t.title, ''), t.first_user_message),
+               t.cwd, t.recency_at_ms, t.updated_at_ms, t.git_branch, t.model, t.rollout_path,
+               r.first_unread_turn IS NOT NULL
+        FROM threads t LEFT JOIN thread_read_receipts r ON r.thread_id = t.id
+        WHERE t.archived = 0 AND t.preview <> '' AND t.attached_thread_parent_id IS NULL
+              AND t.source NOT LIKE '{"subagent"%'
+        ORDER BY t.recency_at_ms DESC LIMIT 200
+        """
+    // Read-only first, which sees the app's latest writes. If that is refused (the folder
+    // is not writable for the database's shared-memory file), read the file as a snapshot.
+    var stmt: OpaquePointer?
+    defer { sqlite3_finalize(stmt) }
+    let escaped = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
+    for uri in ["file:\(escaped)?mode=ro", "file:\(escaped)?mode=ro&immutable=1"] {
+        sqlite3_close(db)
+        db = nil
+        guard sqlite3_open_v2(uri, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) == SQLITE_OK else { continue }
+        sqlite3_busy_timeout(db, 150)
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK { break }
+        sqlite3_finalize(stmt)
+        stmt = nil
+    }
+    guard stmt != nil else { return [] }
+
+    func str(_ i: Int32) -> String? { sqlite3_column_text(stmt, i).map { String(cString: $0) } }
+    let imported = importedThreads()
+    let now = Date().timeIntervalSince1970 * 1000
+    var out: [Session] = []
+    while sqlite3_step(stmt) == SQLITE_ROW, out.count < maxItems {
+        guard let id = str(0) else { continue }
+        let recency = sqlite3_column_double(stmt, 3), updated = sqlite3_column_double(stmt, 4)
+        // Skip imported Claude sessions unless they were carried on in ChatGPT afterwards.
+        if let at = imported[id], recency <= at * 1000 { continue }
+
+        let cwd = str(2) ?? ""
+        var folder = (cwd as NSString).lastPathComponent
+        if folder.isEmpty { folder = "No folder" }
+        let firstLine = (str(1) ?? "").split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        let title = text(firstLine).map { $0.count > 90 ? String($0.prefix(90)) + "…" : $0 } ?? "Untitled"
+
+        var status: Status = sqlite3_column_int(stmt, 8) != 0 ? .unread : .idle
+        if now - updated < 3_600_000, let log = str(7), isWorking(log: log) { status = .working }
+        out.append(Session(id: id, source: .chatGPT, title: title, folder: folder, cwd: cwd,
+                           lastTouched: max(recency, status == .working ? updated : 0), status: status,
+                           question: nil, model: modelName(str(6)), branch: text(str(5))))
+    }
+    return out
+}

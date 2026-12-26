@@ -72,6 +72,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         store.open = { [weak self] s in self?.open(s) }
         store.openClaude = { [weak self] in self?.openClaude() }
         store.setLaunchAtLogin = { [weak self] on in self?.setLaunchAtLogin(on) }
+        store.setAppearance = { [weak self] choice in
+            UserDefaults.standard.set(choice, forKey: "appearance")
+            self?.applyAppearance()
+        }
+        applyAppearance()
         store.onHeight = { [weak self] h in
             DispatchQueue.main.async { self?.resize(to: h) }
         }
@@ -121,8 +126,18 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc func toggle() { panel.isVisible ? hide() : show() }
 
+    /// Dark or light as chosen in the panel, or the system's when nothing was chosen.
+    func applyAppearance() {
+        let choice = UserDefaults.standard.string(forKey: "appearance")
+        panel.appearance = choice == "dark" ? NSAppearance(named: .darkAqua)
+            : choice == "light" ? NSAppearance(named: .aqua) : nil
+        store.followsSystem = panel.appearance == nil
+        store.dark = panel.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
     func show() {
         refresh()
+        applyAppearance()
         store.launchAtLogin = SMAppService.mainApp.status == .enabled
         guard let bw = item.button?.window else { return }
         let screen = bw.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
@@ -209,13 +224,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func open(_ s: Session) {
         hide()
-        if let url = URL(string: "claude://claude.ai/epitaxy/\(s.id)") { NSWorkspace.shared.open(url) }
+        if let url = s.source.link(s.id) { NSWorkspace.shared.open(url) }
     }
 
     func openClaude() {
         hide()
-        guard let scheme = URL(string: "claude://"),
-              let app = NSWorkspace.shared.urlForApplication(toOpen: scheme) else { return }
+        guard let app = Source.claude.appURL else { return }
         NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration())
     }
 
@@ -231,7 +245,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
 if CommandLine.arguments.contains("--print") {
     for s in loadSessions() {
-        print("\(s.status.dot) \(s.title) | \(s.folder) | \(s.branch ?? "-") | \(s.model) | \(ago(s.lastTouched)) | \(s.id)")
+        print("\(s.status.dot) \(s.source.rawValue) | \(s.title) | \(s.folder) | \(s.branch ?? "-") | \(s.model) | \(ago(s.lastTouched)) | \(s.id)")
+    }
+    if CommandLine.arguments.contains("--chatgpt") {
+        print("ChatGPT sessions on their own:")
+        for s in loadChatGPTSessions() {
+            print("\(s.status.dot) \(s.title) | \(s.folder) | \(s.branch ?? "-") | \(s.model) | \(ago(s.lastTouched)) | \(s.id)")
+        }
     }
     if let u = loadUsage() { print("usage: 5h \(u.fiveHour?.left ?? -1)% left, week \(u.week?.left ?? -1)% left") }
     exit(0)

@@ -26,10 +26,13 @@ final class Store: ObservableObject {
     @Published var selection: String?
     @Published var shown = false
     @Published var launchAtLogin = false
+    @Published var dark = true            // the panel's current appearance
+    @Published var followsSystem = true   // false once the user picked dark or light
 
     var open: (Session) -> Void = { _ in }
     var openClaude: () -> Void = {}
     var setLaunchAtLogin: (Bool) -> Void = { _ in }
+    var setAppearance: (String?) -> Void = { _ in }  // "dark", "light", or nil for the system's
     var onHeight: (CGFloat) -> Void = { _ in }
 
     func count(_ f: Filter) -> Int { sessions.filter(f.matches).count }
@@ -129,7 +132,14 @@ struct PanelView: View {
                 store.searchOpen.toggle()
                 if !store.searchOpen { store.query = "" }
             }
+            IconButton(symbol: store.dark ? "sun.max" : "moon",
+                       help: store.dark ? "Switch to light appearance" : "Switch to dark appearance", plain: true) {
+                store.setAppearance(store.dark ? "light" : "dark")
+            }
             Menu {
+                Toggle("Match system appearance", isOn: Binding(
+                    get: { store.followsSystem },
+                    set: { store.setAppearance($0 ? nil : (store.dark ? "dark" : "light")) }))
                 Toggle("Launch at login", isOn: Binding(get: { store.launchAtLogin }, set: { store.setLaunchAtLogin($0) }))
                 Button("Open Claude") { store.openClaude() }
                 Divider()
@@ -285,24 +295,35 @@ func initials(_ name: String) -> String {
     return s.uppercased()
 }
 
-/// Project tile with the session's status drawn around it.
+/// Icons of the installed apps, loaded once. Nothing is bundled: an app that is not
+/// installed has no icon and its sessions fall back to folder initials.
+private var appIcons: [Source: NSImage?] = [:]
+func appIcon(_ source: Source) -> NSImage? {
+    if let cached = appIcons[source] { return cached }
+    let icon = source.appURL.map { NSWorkspace.shared.icon(forFile: $0.path) }
+    appIcons[source] = icon
+    return icon
+}
+
+/// The session's app icon, with the session's status drawn around it.
 struct Tile: View {
     let s: Session
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let hue = tileHue(s.folder), dark = scheme == .dark
-        let bg = !s.hasFolder ? Color.primary.opacity(0.09)
-            : Color(hue: hue, saturation: dark ? 0.55 : 0.20, brightness: dark ? 0.32 : 0.97)
-        let fg = !s.hasFolder ? Color.secondary
-            : Color(hue: hue, saturation: dark ? 0.38 : 0.80, brightness: dark ? 0.97 : 0.45)
         let ring = RoundedRectangle(cornerRadius: 12, style: .continuous).inset(by: 1)
         ZStack {
-            RoundedRectangle(cornerRadius: 9, style: .continuous).fill(bg).frame(width: 28, height: 28)
-            if s.hasFolder {
-                Text(initials(s.folder)).font(.system(size: 11, weight: .semibold, design: .rounded)).foregroundStyle(fg)
+            if let icon = appIcon(s.source) {
+                // App icons carry their own margin, so draw slightly larger than the 28 pt slot.
+                Image(nsImage: icon).resizable().interpolation(.high).frame(width: 33, height: 33)
             } else {
-                Image(systemName: "bubble.left").font(.system(size: 11, weight: .medium)).foregroundStyle(fg)
+                let hue = tileHue(s.folder), dark = scheme == .dark
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Color(hue: hue, saturation: dark ? 0.55 : 0.20, brightness: dark ? 0.32 : 0.97))
+                    .frame(width: 28, height: 28)
+                Text(initials(s.hasFolder ? s.folder : s.source.rawValue))
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Color(hue: hue, saturation: dark ? 0.38 : 0.80, brightness: dark ? 0.97 : 0.45))
             }
             switch s.status {
             case .working:
@@ -420,7 +441,7 @@ struct AttentionCard: View {
 
 func copyLink(_ s: Session) {
     NSPasteboard.general.clearContents()
-    NSPasteboard.general.setString("claude://claude.ai/epitaxy/\(s.id)", forType: .string)
+    NSPasteboard.general.setString(s.source.link(s.id)?.absoluteString ?? "", forType: .string)
 }
 
 // MARK: - Small pieces

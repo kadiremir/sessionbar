@@ -1,7 +1,12 @@
 // Session records: read (never written) from the Claude desktop app's own files.
-import Foundation
+import AppKit
 
-let maxItems = 10
+/// How many sessions the list holds. `--max <n>` overrides it, for debugging.
+let maxItems: Int = {
+    let args = CommandLine.arguments
+    if let i = args.firstIndex(of: "--max"), args.count > i + 1, let n = Int(args[i + 1]), n > 0 { return n }
+    return 10
+}()
 let sessionsRoot = FileManager.default.homeDirectoryForCurrentUser
     .appendingPathComponent("Library/Application Support/Claude/claude-code-sessions")
 
@@ -17,8 +22,29 @@ enum Status: String {
     }
 }
 
+/// The app a session belongs to.
+enum Source: String {
+    case claude = "Claude", chatGPT = "ChatGPT"
+
+    var appURL: URL? {
+        switch self {
+        case .claude: return URL(string: "claude://").flatMap { NSWorkspace.shared.urlForApplication(toOpen: $0) }
+        case .chatGPT: return NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.openai.codex")
+        }
+    }
+
+    /// Deep link that opens one session in its app.
+    func link(_ id: String) -> URL? {
+        switch self {
+        case .claude: return URL(string: "claude://claude.ai/epitaxy/\(id)")
+        case .chatGPT: return URL(string: "codex://threads/\(id)")
+        }
+    }
+}
+
 struct Session: Identifiable, Equatable {
     let id: String
+    let source: Source
     let title: String
     let folder: String
     let cwd: String
@@ -73,7 +99,7 @@ func gitBranch(_ cwd: String) -> String? {
     return nil
 }
 
-func loadSessions() -> [Session] {
+func loadClaudeSessions() -> [Session] {
     let fm = FileManager.default
     guard let e = fm.enumerator(at: sessionsRoot, includingPropertiesForKeys: nil) else { return [] }
     var out: [Session] = []
@@ -109,13 +135,19 @@ func loadSessions() -> [Session] {
         if cwd.contains("/scratch-workspaces/") || folder.isEmpty { folder = "No folder" }
         let title = text(d["title"]) ?? "Untitled"
         let question = asked ?? text((d["answerBox"] as? [String: Any])?["ask"])
-        out.append(Session(id: id, title: title, folder: folder, cwd: cwd,
+        out.append(Session(id: id, source: .claude, title: title, folder: folder, cwd: cwd,
                            lastTouched: max(userAt, focused, num(d["createdAt"])), status: status,
                            question: status == .needsYou ? question : nil,
                            model: modelLabel(d["model"] as? String), branch: nil))
     }
-    var top = Array(out.sorted { $0.lastTouched > $1.lastTouched }.prefix(maxItems))
-    for i in top.indices where top[i].hasFolder { top[i].branch = gitBranch(top[i].cwd) }
+    return Array(out.sorted { $0.lastTouched > $1.lastTouched }.prefix(maxItems))
+}
+
+/// The most recently used sessions of both apps, newest first.
+func loadSessions() -> [Session] {
+    let all = loadClaudeSessions() + loadChatGPTSessions()
+    var top = Array(all.sorted { $0.lastTouched > $1.lastTouched }.prefix(maxItems))
+    for i in top.indices where top[i].hasFolder && top[i].branch == nil { top[i].branch = gitBranch(top[i].cwd) }
     return top
 }
 
