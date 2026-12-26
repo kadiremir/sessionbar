@@ -39,9 +39,17 @@ final class DisplayAwake {
 /// bar, and opens the session when clicked.
 final class DonePopups {
     private var panels: [NSPanel] = []
+    private(set) var lastFrame = NSRect.zero  // where the latest popup was put, for checks
+
+    private let silent: Bool
+    init(silent: Bool = false) { self.silent = silent }
+
+    /// The frames of the popups now on screen, and a way to clear them, for checks.
+    var frames: [NSRect] { panels.map(\.frame) }
+    func closeAll() { panels.forEach { $0.orderOut(nil) }; panels = [] }
 
     func show(_ s: Session, needsYou: Bool, open: @escaping () -> Void) {
-        let played = NSSound(named: "Glass")?.play() ?? false
+        let played = silent ? false : (NSSound(named: "Glass")?.play() ?? false)
         let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         let close = { [weak self, weak panel] in
             guard let self, let panel else { return }
@@ -49,17 +57,29 @@ final class DonePopups {
             self.panels.removeAll { $0 === panel }
         }
         let host = NSHostingView(rootView: DonePopupView(s: s, needsYou: needsYou, open: { close(); open() }, close: close))
-        host.frame = NSRect(origin: .zero, size: host.fittingSize)
+        // Measured before the view goes into the panel, which would shrink it to the panel's
+        // (still empty) size; and kept fixed, so the panel stays where it is put.
+        host.sizingOptions = []
+        var size = host.fittingSize
+        if size.width < 100 || size.height < 30 { size = NSSize(width: 340, height: 68) }
+        host.frame = NSRect(origin: .zero, size: size)
         panel.contentView = host
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        let screen = NSScreen.main?.visibleFrame ?? .zero
-        let size = host.frame.size
+        // On the display the pointer is on: that is where the user is looking. (For an app
+        // without windows, NSScreen.main can be a display nobody is watching.)
+        let pointer = NSEvent.mouseLocation
+        let screen = (NSScreen.screens.first { NSMouseInRect(pointer, $0.frame, false) } ?? NSScreen.main)?.visibleFrame ?? .zero
         let y = screen.maxY - 12 - (size.height + 8) * CGFloat(panels.count + 1) + 8
-        panel.setFrame(NSRect(x: screen.maxX - size.width - 14, y: y, width: size.width, height: size.height), display: true)
+        var frame = NSRect(x: screen.maxX - size.width - 14, y: y, width: size.width, height: size.height)
+        // Whatever happens, entirely inside the visible screen.
+        frame.origin.x = min(max(frame.minX, screen.minX + 8), screen.maxX - size.width - 8)
+        frame.origin.y = min(max(frame.minY, screen.minY + 8), screen.maxY - size.height - 8)
+        panel.setFrame(frame, display: true)
+        lastFrame = frame
         panel.orderFrontRegardless()
         panels.append(panel)
         // For checking that an announcement really happened; no session details.

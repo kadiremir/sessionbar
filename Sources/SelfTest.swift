@@ -1,7 +1,7 @@
 // `sessionbar --self-test`: checks the logic that turns each app's answer into the figures
 // the panel shows. No network, no Keychain; exits non-zero if any check fails.
 // Scripts/test.sh runs this, then compares live figures between two independent reads.
-import Foundation
+import AppKit
 import SQLite3
 
 func runSelfTest() -> Bool {
@@ -147,6 +147,21 @@ func runSelfTest() -> Bool {
     check("Cup: nothing working, nothing held", !watchOutcome(working: [], previous: ["a"], awake: true, notify: false).holdDisplay)
     check("Switches off: nothing announced, nothing held",
           { let o = watchOutcome(working: ["a"], previous: ["a", "b"], awake: false, notify: false); return o.finished.isEmpty && !o.holdDisplay }())
+
+    // The "finished" popup must land entirely on a screen, at its full size.
+    if let sample = sampleSessions().first(where: { $0.status == .working }), !NSScreen.screens.isEmpty {
+        _ = NSApplication.shared
+        let popups = DonePopups(silent: true)
+        popups.show(sample, needsYou: false) {}
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        let frame = popups.lastFrame
+        let actual = popups.frames.first ?? .zero
+        check("Popup has its full size", frame.width >= 300 && frame.height >= 50)
+        check("Popup is entirely inside a screen's visible area",
+              NSScreen.screens.contains { $0.visibleFrame.contains(frame) })
+        check("Popup window is where it was put", actual == frame)
+        popups.closeAll()
+    }
 
     // Keep-awake really holds macOS's display assertion, and lets go of it.
     func holdsDisplay() -> Bool {
