@@ -105,9 +105,11 @@ Until you sign in, the Claude row tells you so and offers the command to copy:
 ## Usage limits, in detail
 
 The percentages are what is **left**, the same way both apps show them. Figures are
-fetched every 5 minutes, every minute while the panel is open, and each time you open it.
+fetched every 5 minutes, every 2 minutes while the panel is open, and when you open it.
 Hover a meter for its reset time. Sessionbar never shows numbers it cannot stand behind:
-if a lookup keeps failing for 5 minutes, the row shows a short hint instead.
+if a lookup keeps failing for 5 minutes, the row shows a short hint instead. Claude's
+service refuses when asked too often; Sessionbar then waits as long as the service says and
+shows the last figures dimmed, for at most 15 minutes.
 
 - **ChatGPT** — Sessionbar asks the Codex tool that ships inside the ChatGPT app
   (`codex app-server`, one `account/rateLimits/read` request). The tool uses the login it
@@ -131,7 +133,7 @@ switch them off; a switch that is on turns indigo and shows its name.
 
 - **Cup** — holds the display awake through macOS's own power setting (the one
   `caffeinate -d` uses) for as long as any session is working. Sessionbar must be running.
-- **Bell** — whenever a session stops, a small popup appears under the menu bar with a
+- **Bell** — whenever a Claude session or a ChatGPT coding session stops, a small popup appears under the menu bar with a
   sound. Click it to jump to the session. It says *Finished* or *Waiting on you*.
 
 ## Is it safe?
@@ -154,8 +156,9 @@ working.
 **ChatGPT** — coding threads from the thread list in `~/.codex/state_<n>.sqlite` (title,
 folder, branch, model, read state) and ordinary chats from the conversation catalog in
 `~/.codex/sqlite/codex.db`, both opened with `codex://threads/<thread-id>`. A coding
-thread counts as working when its session log ends inside a task, a chat while the app
-lists it among its active turns. Sub-agent threads are left out, and so are the copies
+thread counts as working when its session log ends inside a task. Ordinary chats never
+show as working: the app keeps no local record of a reply being written, so the bell
+cannot announce them either. Sub-agent threads are left out, and so are the copies
 ChatGPT imports from Claude Code, unless you carried one on in ChatGPT. There is no
 "waiting on you" signal for ChatGPT, and chats have no unread state.
 

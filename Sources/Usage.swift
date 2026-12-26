@@ -19,7 +19,8 @@ struct Usage: Equatable {
     /// Set instead of figures when the limits could not be read: a short hint for the panel.
     var problem: String? = nil
 
-    var isStale: Bool { Date().timeIntervalSince(updated) > 15 * 60 }
+    /// Older than one missed refresh: the row dims.
+    var isStale: Bool { Date().timeIntervalSince(updated) > 6 * 60 }
 }
 
 /// Why a lookup failed: `hint` is shown in the panel, `detail` by `--print`. Neither ever
@@ -27,6 +28,10 @@ struct Usage: Equatable {
 struct UsageFailure: Equatable {
     let hint: String
     let detail: String
+    /// How long the last figures may still be shown (dimmed) after this failure.
+    var grace: TimeInterval = usageGrace
+    /// Do not ask again before this many seconds have passed (the service said so).
+    var retryAfter: TimeInterval = 0
 }
 
 /// What one lookup produced. Built off the main thread, applied on it.
@@ -216,10 +221,13 @@ private func fetchClaudeUsage() -> Fetched {
     request.setValue("application/json", forHTTPHeaderField: "Accept")
     var body: Data?
     var status: Int?
+    var retryAfter: TimeInterval = 0
     var networkError = "no response"
     let done = DispatchSemaphore(value: 0)
     URLSession(configuration: .ephemeral).dataTask(with: request) { data, response, error in
-        status = (response as? HTTPURLResponse)?.statusCode
+        let http = response as? HTTPURLResponse
+        status = http?.statusCode
+        retryAfter = http?.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init) ?? 0
         if status == 200 { body = data }
         if let error { networkError = error.localizedDescription }
         done.signal()
@@ -229,6 +237,14 @@ private func fetchClaudeUsage() -> Fetched {
     if status == 401 || status == 403 {
         return Fetched(failure: UsageFailure(hint: "Sign-in no longer valid · sign in from Terminal again",
                                              detail: "the usage service refused the login (HTTP \(status!))"), loginExpires: expires)
+    }
+    if status == 429 {
+        // Asked too often. Wait as long as the service says (at least 5 minutes, at most an
+        // hour), and keep the last figures, dimmed, a little longer meanwhile.
+        return Fetched(failure: UsageFailure(hint: "Limits unavailable right now",
+                                             detail: "the usage service is rate limiting (HTTP 429)",
+                                             grace: 15 * 60, retryAfter: min(3600, max(300, retryAfter))),
+                       loginExpires: expires)
     }
     guard let body else {
         let detail = status.map { "the usage service answered HTTP \($0)" } ?? "network error: \(networkError)"
@@ -293,6 +309,7 @@ private var live: [Source: Usage] = [:]
 private var failures: [Source: UsageFailure] = [:]
 private var fetchedAt: [Source: Date] = [:]
 private var fetching: Set<Source> = []
+private var notBefore: [Source: Date] = [:]
 private(set) var claudeLoginExpires: Date?
 
 /// How long figures may still be shown after a lookup has failed.
@@ -302,7 +319,8 @@ let usageGrace: TimeInterval = 5 * 60
 /// `maxAge`, calling `done` on the main thread after each one.
 func refreshLiveUsage(maxAge: TimeInterval, done: @escaping () -> Void) {
     for source in [Source.claude, .chatGPT] where source.isEnabled && !fetching.contains(source)
-        && Date().timeIntervalSince(fetchedAt[source] ?? .distantPast) > maxAge {
+        && Date().timeIntervalSince(fetchedAt[source] ?? .distantPast) > maxAge
+        && Date() >= (notBefore[source] ?? .distantPast) {
         fetching.insert(source)
         DispatchQueue.global(qos: .utility).async {
             let fetched = source == .claude ? fetchClaudeUsage() : fetchChatGPTUsage()
@@ -310,6 +328,7 @@ func refreshLiveUsage(maxAge: TimeInterval, done: @escaping () -> Void) {
                 fetching.remove(source)
                 fetchedAt[source] = Date()
                 failures[source] = fetched.failure
+                notBefore[source] = fetched.failure.map { Date().addingTimeInterval($0.retryAfter) }
                 if let usage = fetched.usage { live[source] = usage }
                 else if fetched.failure == nil { live[source] = nil }
                 if source == .claude { claudeLoginExpires = fetched.loginExpires }
@@ -327,10 +346,9 @@ func usageFailure(_ source: Source) -> UsageFailure? { failures[source] }
 
 /// What the panel shows for one app, from its last figures and last failure: figures while
 /// they are current, a hint once a failed lookup has made them older than `grace`.
-func shownUsage(_ source: Source, figures: Usage?, failure: UsageFailure?, now: Date = Date(),
-                grace: TimeInterval = usageGrace) -> Usage? {
+func shownUsage(_ source: Source, figures: Usage?, failure: UsageFailure?, now: Date = Date()) -> Usage? {
     guard let failure else { return figures }
-    if let figures, now.timeIntervalSince(figures.updated) < grace { return figures }
+    if let figures, now.timeIntervalSince(figures.updated) < failure.grace { return figures }
     return Usage(source: source, fiveHour: nil, week: nil, updated: now, problem: failure.hint)
 }
 

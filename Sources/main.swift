@@ -120,8 +120,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func refresh() {
         store.enabled = [.claude: Source.claude.isEnabled, .chatGPT: Source.chatGPT.isEnabled]
         store.usages = loadUsages()
-        // Live figures: every 5 minutes in the background, every minute while open.
-        refreshLiveUsage(maxAge: panel?.isVisible == true ? 60 : 300) { [weak self] in
+        // Live figures: every 5 minutes in the background, every 2 minutes while open. Asking
+        // much more often gets Claude's usage service to refuse for a while.
+        refreshLiveUsage(maxAge: panel?.isVisible == true ? 120 : 300) { [weak self] in
             self?.store.usages = loadUsages()
         }
         // Both apps' records are read off the main thread, one read at a time, so a long
@@ -197,8 +198,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func show() {
         refresh()
-        // Opening the panel always asks for fresh limits, unless they are seconds old.
-        refreshLiveUsage(maxAge: 15) { [weak self] in self?.store.usages = loadUsages() }
+        // Opening the panel asks for fresh limits, unless they are under a minute old.
+        refreshLiveUsage(maxAge: 60) { [weak self] in self?.store.usages = loadUsages() }
         applyAppearance()
         store.launchAtLogin = SMAppService.mainApp.status == .enabled
         guard let bw = item.button?.window else { return }
@@ -332,7 +333,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             if let problem = u.problem { check("\(source.rawValue) limits are shown (row says: \(problem))", false) }
             else {
-                check("\(source.rawValue) limits are seconds old", Date().timeIntervalSince(u.updated) < 60)
+                check("\(source.rawValue) limits are at most two minutes old", Date().timeIntervalSince(u.updated) < 125)
                 print("panel \(source.rawValue) usage: 5h \(u.fiveHour?.left ?? -1)% left, week \(u.week?.left ?? -1)% left")
             }
         }

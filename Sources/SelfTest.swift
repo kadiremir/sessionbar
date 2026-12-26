@@ -62,6 +62,11 @@ func runSelfTest() -> Bool {
     check("Failure just now: recent figures stay", shownUsage(.claude, figures: figures, failure: failure, now: now.addingTimeInterval(60)) == figures)
     let late = shownUsage(.claude, figures: figures, failure: failure, now: now.addingTimeInterval(6 * 60))
     check("Failure for over 5 minutes: a hint replaces the figures", late?.problem == "Sign-in expired" && late?.fiveHour == nil)
+    let limited = UsageFailure(hint: "Limits unavailable right now", detail: "x", grace: 15 * 60, retryAfter: 300)
+    check("Rate limited: the last figures stay for up to 15 minutes",
+          shownUsage(.claude, figures: figures, failure: limited, now: now.addingTimeInterval(14 * 60)) == figures)
+    check("Rate limited for longer: a hint replaces the figures",
+          shownUsage(.claude, figures: figures, failure: limited, now: now.addingTimeInterval(16 * 60))?.problem != nil)
     check("Failure with no figures: a hint is shown", shownUsage(.claude, figures: nil, failure: failure, now: now)?.problem != nil)
     check("No figures and no failure: no row", shownUsage(.chatGPT, figures: nil, failure: nil, now: now) == nil)
 
@@ -155,8 +160,8 @@ func runSelfTest() -> Bool {
     check("Keep-awake lets go when switched off", !keeper.isHeld && !holdsDisplay())
 
     // Staleness and labels.
-    check("Figures older than 15 minutes count as stale",
-          Usage(source: .claude, fiveHour: nil, week: nil, updated: Date().addingTimeInterval(-16 * 60)).isStale)
+    check("Figures that missed a refresh count as stale (dimmed)",
+          Usage(source: .claude, fiveHour: nil, week: nil, updated: Date().addingTimeInterval(-7 * 60)).isStale)
     check("Fresh figures are not stale", !Usage(source: .claude, fiveHour: nil, week: nil, updated: Date()).isStale)
     check("Model label: claude-opus-5-5 is Opus 5.5", modelLabel("claude-opus-5-5") == "Opus 5.5")
     check("Sample data covers both apps", Set(sampleSessions().map(\.source)) == [.claude, .chatGPT] && sampleUsages().count == 2)

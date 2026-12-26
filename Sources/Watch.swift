@@ -3,6 +3,9 @@
 import AppKit
 import IOKit.pwr_mgt
 import SwiftUI
+import os
+
+private let watchLog = Logger(subsystem: "local.sessionbar", category: "watch")
 
 /// What to do after a refresh. `working` are the sessions working now, `previous` those
 /// working at the refresh before. With the bell on, the sessions that have just stopped
@@ -38,7 +41,7 @@ final class DonePopups {
     private var panels: [NSPanel] = []
 
     func show(_ s: Session, needsYou: Bool, open: @escaping () -> Void) {
-        NSSound(named: "Glass")?.play()
+        let played = NSSound(named: "Glass")?.play() ?? false
         let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         let close = { [weak self, weak panel] in
             guard let self, let panel else { return }
@@ -59,6 +62,8 @@ final class DonePopups {
         panel.setFrame(NSRect(x: screen.maxX - size.width - 14, y: y, width: size.width, height: size.height), display: true)
         panel.orderFrontRegardless()
         panels.append(panel)
+        // For checking that an announcement really happened; no session details.
+        watchLog.notice("Announced a session that stopped: popup on screen \(panel.isVisible), sound played \(played)")
         DispatchQueue.main.asyncAfter(deadline: .now() + 12) { close() }
     }
 }
