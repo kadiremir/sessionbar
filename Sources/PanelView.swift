@@ -143,7 +143,7 @@ struct PanelView: View {
                 Toggle("Launch at login", isOn: Binding(get: { store.launchAtLogin }, set: { store.setLaunchAtLogin($0) }))
                 Button("Open Claude") { store.openClaude() }
                 Divider()
-                Button("Quit Claude Menubar") { NSApp.terminate(nil) }
+                Button("Quit Sessionbar") { NSApp.terminate(nil) }
             } label: {
                 Image(systemName: "gearshape").font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
             }

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Claude Code status line script that saves the subscription limits for Claude Menubar.
+# Claude Code status line script that saves the subscription limits for Sessionbar.
 # Claude Code pipes session JSON to this script; when it carries "rate_limits" (5-hour and
 # weekly usage), the JSON is saved where the menu bar app reads it.
 #
@@ -7,7 +7,7 @@
 #   "statusLine": { "type": "command", "command": "/path/to/Scripts/statusline-usage.sh" }
 # Already have a status line? Call this from yours instead, feeding it the same stdin.
 set -eu
-dir="$HOME/Library/Application Support/ClaudeMenubar"
+dir="$HOME/Library/Application Support/Sessionbar"
 input=$(cat)
 case "$input" in
 *'"rate_limits"'*)

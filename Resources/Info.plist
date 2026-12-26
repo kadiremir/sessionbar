@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleName</key>
-	<string>Claude Menubar</string>
+	<string>Sessionbar</string>
 	<key>CFBundleIdentifier</key>
-	<string>local.claude-macos-menubar</string>
+	<string>local.sessionbar</string>
 	<key>CFBundleExecutable</key>
-	<string>claude-macos-menubar</string>
+	<string>sessionbar</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundlePackageType</key>

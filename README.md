@@ -1,4 +1,4 @@
-# claude-macos-menubar
+# Sessionbar
 
 Unofficial macOS menu-bar companion for Claude Code sessions in the Claude desktop app,
 and for coding sessions in the ChatGPT desktop app. Not affiliated with Anthropic or OpenAI.
@@ -30,7 +30,7 @@ Requires macOS 13+ and the Xcode command-line tools (`xcode-select --install`).
 ./build.sh --install
 ```
 
-This builds the app, copies it to `~/Applications/Claude Menubar.app` and launches it.
+This builds the app, copies it to `~/Applications/Sessionbar.app` and launches it.
 
 ### Usage limits (optional)
 
@@ -39,7 +39,7 @@ hands those figures to a status line script, so point it at the one in this repo
 this to `~/.claude/settings.json` (use the real path):
 
 ```json
-"statusLine": { "type": "command", "command": "/path/to/claude-macos-menubar/Scripts/statusline-usage.sh" }
+"statusLine": { "type": "command", "command": "/path/to/sessionbar/Scripts/statusline-usage.sh" }
 ```
 
 The figures update while a Claude Code session is running and are dimmed when older than
@@ -68,8 +68,8 @@ break it.
 Debug: print the session list, or render the panel to a PNG without showing it.
 
 ```sh
-"build/Claude Menubar.app/Contents/MacOS/claude-macos-menubar" --print --chatgpt
-"build/Claude Menubar.app/Contents/MacOS/claude-macos-menubar" --snapshot panel.png --sample-usage
+"build/Sessionbar.app/Contents/MacOS/sessionbar" --print --chatgpt
+"build/Sessionbar.app/Contents/MacOS/sessionbar" --snapshot panel.png --sample-usage
 ```
 
 ## Ideas

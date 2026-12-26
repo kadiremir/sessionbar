@@ -1,6 +1,6 @@
-// claude-macos-menubar — your most recently used Claude Code sessions, one click away
-// in the menu bar. Reads the Claude desktop app's session records (read-only) and opens
-// a session with its claude:// deep link when you pick it.
+// Sessionbar — your most recently used Claude and ChatGPT coding sessions, one click away
+// in the menu bar. Reads both desktop apps' session records (read-only) and opens a
+// session in its app with a deep link when you pick it.
 import AppKit
 import ServiceManagement
 import SwiftUI

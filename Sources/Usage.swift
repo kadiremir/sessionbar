@@ -3,7 +3,7 @@
 import Foundation
 
 let usageFile = FileManager.default.homeDirectoryForCurrentUser
-    .appendingPathComponent("Library/Application Support/ClaudeMenubar/usage.json")
+    .appendingPathComponent("Library/Application Support/Sessionbar/usage.json")
 
 struct UsageWindow: Equatable {
     let left: Double   // percent remaining, 0–100

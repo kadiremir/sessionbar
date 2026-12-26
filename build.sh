@@ -1,12 +1,12 @@
 #!/bin/sh
-# Build "Claude Menubar.app" from source.
+# Build "Sessionbar.app" from source.
 #   ./build.sh            build into ./build
 #   ./build.sh --install  also copy to ~/Applications and (re)launch it
 set -eu
 
 cd "$(dirname "$0")"
-APP="build/Claude Menubar.app"
-EXE="claude-macos-menubar"
+APP="build/Sessionbar.app"
+EXE="sessionbar"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -17,7 +17,7 @@ codesign --force -s - "$APP"
 echo "Built $APP"
 
 if [ "${1:-}" = "--install" ]; then
-    DEST="$HOME/Applications/Claude Menubar.app"
+    DEST="$HOME/Applications/Sessionbar.app"
     pkill -x "$EXE" 2>/dev/null || true
     mkdir -p "$HOME/Applications"
     rm -rf "$DEST"
