@@ -35,6 +35,7 @@ final class Store: ObservableObject {
     @Published var awakeAll = false
     @Published var notifyAll = false
     var setWatch: (_ awake: Bool, _ notify: Bool) -> Void = { _, _ in }
+    var hintPreview: String?  // "Awake" or "Notify": show that hint, for snapshots
 
     var open: (Session) -> Void = { _ in }
     var openApp: (Source) -> Void = { _ in }
@@ -220,13 +221,13 @@ struct PanelView: View {
             filters
             HStack(spacing: 2) {
                 WatchSwitch(symbol: "cup.and.saucer", label: "Awake", on: store.awakeAll,
-                            help: store.awakeAll ? "Keeping the display awake while any session is working. Click to turn off."
-                                                 : "Keep the display awake while any session is working") {
+                            hint: "Keep the display awake while a thread is working",
+                            preview: store.hintPreview == "Awake") {
                     store.setWatch(!store.awakeAll, store.notifyAll)
                 }
                 WatchSwitch(symbol: "bell", label: "Notify", on: store.notifyAll,
-                            help: store.notifyAll ? "Popup and sound whenever a session finishes or needs you. Click to turn off."
-                                                  : "Popup and sound whenever a session finishes or needs you") {
+                            hint: "Popup and sound when a thread finishes or needs you",
+                            preview: store.hintPreview == "Notify") {
                     store.setWatch(store.awakeAll, !store.notifyAll)
                 }
             }
@@ -234,6 +235,7 @@ struct PanelView: View {
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.06)))
         }
         .padding(.horizontal, 12).padding(.bottom, 6)
+        .zIndex(2)  // the hint bubbles hang over the list below
     }
 
     var list: some View {
@@ -299,12 +301,14 @@ struct PanelView: View {
 // MARK: - Usage
 
 /// One of the two switches beside the filters: an icon while off, a filled pill with its
-/// name while on.
+/// name while on. Hovering shows what it does in a small bubble of its own, since system
+/// tooltips do not appear in a panel that never becomes the active app.
 struct WatchSwitch: View {
     let symbol: String
     let label: String
     let on: Bool
-    let help: String
+    let hint: String
+    var preview = false  // show the bubble without hovering, for snapshots
     let action: () -> Void
     @StateObject private var hover = Flag()
 
@@ -319,10 +323,27 @@ struct WatchSwitch: View {
         .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
             .fill(on ? brand.opacity(hover.on ? 0.85 : 1) : Color.primary.opacity(hover.on ? 0.12 : 0)))
         .contentShape(Rectangle())
-        .onHover { hover.on = $0 }
+        .onHover { h in withAnimation(.easeOut(duration: 0.12)) { hover.on = h } }
         .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { action() } }
-        .help(help)
+        .overlay(alignment: .topTrailing) {
+            if hover.on || preview {
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text(hint).font(.system(size: 11, weight: .medium))
+                    Text(on ? "On · click to turn off" : "Off · click to turn on")
+                        .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                }
+                .fixedSize()
+                .padding(.horizontal, 9).padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(nsColor: .windowBackgroundColor)))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.14)))
+                .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
+                .offset(y: 28)
+                .allowsHitTesting(false)
+                .transition(.opacity)
+            }
+        }
         .accessibilityLabel(label)
+        .accessibilityHint(hint)
     }
 }
 

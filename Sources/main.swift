@@ -447,6 +447,7 @@ if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), CommandLine.argum
     store.usages = sample ? sampleUsages(signedOut: args.contains("--signed-out")) : loadUsages()
     store.dark = !args.contains("--light")
     if sample { store.notifyAll = true }  // show one switch on and one off
+    if let h = args.firstIndex(of: "--hint"), args.count > h + 1 { store.hintPreview = args[h + 1] }
     store.shown = true
     let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
     let host = NSHostingView(rootView: PanelView(store: store)
