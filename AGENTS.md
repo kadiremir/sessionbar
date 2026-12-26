@@ -23,7 +23,7 @@ ChatGPT desktop sessions. See `README.md` for what it does and how it reads its 
 
 ## Keep the README screenshots current
 
-`docs/panel-dark.png` and `docs/panel-light.png` are rendered from the source with made-up
+`docs/panel-dark.png`, `docs/panel-light.png` and `docs/panel-signed-out.png` are rendered from the source with made-up
 sample data. **Whenever a change alters how the panel looks** — layout, spacing, colours,
 icons, text in the panel, a new or removed control, or the sample data itself — re-render
 them in the same change:
@@ -32,7 +32,7 @@ them in the same change:
 Scripts/update-screenshots.sh
 ```
 
-Then look at both images to confirm they show the change and nothing is clipped or
+Then look at the images to confirm they show the change and nothing is clipped or
 truncated, and commit them together with the code.
 
 - Screenshots must only ever show the sample data from `Sources/Sample.swift`

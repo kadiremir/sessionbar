@@ -7,7 +7,7 @@ import SQLite3
 let codexHome = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
 
 /// The newest state_<n>.sqlite; the number changes with the app's schema version.
-private func stateDatabase() -> String? {
+func stateDatabase() -> String? {
     let names = (try? FileManager.default.contentsOfDirectory(atPath: codexHome.path)) ?? []
     let versions = names.compactMap { n -> (Int, String)? in
         guard n.hasPrefix("state_"), n.hasSuffix(".sqlite"), let v = Int(n.dropFirst(6).dropLast(7)) else { return nil }
@@ -102,8 +102,9 @@ private func oneLine(_ raw: String?) -> String {
 }
 
 /// Coding threads: interactive ones only, so no archived, empty or sub-agent threads.
-private func loadCodingThreads() -> [Session] {
-    guard let path = stateDatabase() else { return [] }
+/// A thread deleted in the app loses its row and an archived one is flagged; both drop out.
+func loadCodingThreads(database: String? = stateDatabase()) -> [Session] {
+    guard let path = database else { return [] }
     let sql = """
         SELECT t.id, COALESCE(NULLIF(t.name, ''), NULLIF(t.title, ''), t.first_user_message),
                t.cwd, t.recency_at_ms, t.updated_at_ms, t.git_branch, t.model, t.rollout_path,
@@ -136,8 +137,10 @@ private func loadCodingThreads() -> [Session] {
 
 /// Ordinary chats, from the catalog the app keeps of the account's conversations. A chat
 /// counts as working while the app lists it among its active turns.
-private func loadChats() -> [Session] {
-    let path = codexHome.appendingPathComponent("sqlite/codex.db").path
+/// A chat deleted in the app is removed from the catalog or flagged there as missing; both
+/// drop out.
+func loadChats(database: String = codexHome.appendingPathComponent("sqlite/codex.db").path) -> [Session] {
+    let path = database
     guard FileManager.default.fileExists(atPath: path) else { return [] }
     var active: Set<String> = []
     let cutoff = (Date().timeIntervalSince1970 - 600) * 1000

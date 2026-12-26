@@ -7,4 +7,5 @@ cd "$(dirname "$0")/.."
 BIN="build/Sessionbar.app/Contents/MacOS/sessionbar"
 "$BIN" --snapshot docs/panel-dark.png --sample
 "$BIN" --snapshot docs/panel-light.png --sample --light
-echo "Updated docs/panel-dark.png and docs/panel-light.png"
+"$BIN" --snapshot docs/panel-signed-out.png --sample --signed-out
+echo "Updated docs/panel-dark.png, docs/panel-light.png and docs/panel-signed-out.png"

@@ -1,11 +1,10 @@
-// Subscription limits (5-hour and weekly) of both apps.
-//  - Claude: asked live from the service behind Claude Code's /usage screen, using Claude
-//    Code's own login. Fallback: a file the optional status line script keeps up to date.
-//  - ChatGPT: asked live from the Codex tool that ships inside the ChatGPT app.
+// Subscription limits (5-hour and weekly) of both apps, always asked live:
+//  - Claude: from the service behind Claude Code's /usage screen, using Claude Code's own
+//    login from the Keychain.
+//  - ChatGPT: from the Codex tool that ships inside the ChatGPT app.
+// Figures are never guessed or kept past a failed lookup for long: when an app's limits
+// cannot be read, its row says so instead of showing numbers that may be wrong.
 import Foundation
-
-let usageFile = FileManager.default.homeDirectoryForCurrentUser
-    .appendingPathComponent("Library/Application Support/Sessionbar/usage.json")
 
 struct UsageWindow: Equatable {
     let left: Double   // percent remaining, 0–100
@@ -17,31 +16,24 @@ struct Usage: Equatable {
     let fiveHour: UsageWindow?
     let week: UsageWindow?
     let updated: Date
+    /// Set instead of figures when the limits could not be read: a short hint for the panel.
+    var problem: String? = nil
 
     var isStale: Bool { Date().timeIntervalSince(updated) > 15 * 60 }
 }
 
-/// One limit window from its "percent used" and "resets at" (epoch seconds) values.
-private func window(_ w: Any?, used key: String) -> UsageWindow? {
-    guard let w = w as? [String: Any], w[key] is NSNumber else { return nil }
-    let resets = num(w["resets_at"])
-    // A window whose reset time has passed is full again, whatever was recorded.
-    if resets > 0 && resets < Date().timeIntervalSince1970 { return UsageWindow(left: 100, resets: nil) }
-    return UsageWindow(left: min(100, max(0, 100 - num(w[key]))),
-                       resets: resets > 0 ? Date(timeIntervalSince1970: resets) : nil)
+/// Why a lookup failed: `hint` is shown in the panel, `detail` by `--print`. Neither ever
+/// contains a credential.
+struct UsageFailure: Equatable {
+    let hint: String
+    let detail: String
 }
 
-func loadClaudeUsage() -> Usage? {
-    guard let data = try? Data(contentsOf: usageFile),
-          let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-          let limits = root["rate_limits"] as? [String: Any]
-    else { return nil }
-    let updated = (try? usageFile.resourceValues(forKeys: [.contentModificationDateKey]))?
-        .contentModificationDate ?? Date()
-    let five = window(limits["five_hour"], used: "used_percentage")
-    let week = window(limits["seven_day"], used: "used_percentage")
-    if five == nil && week == nil { return nil }
-    return Usage(source: .claude, fiveHour: five, week: week, updated: updated)
+/// What one lookup produced. Built off the main thread, applied on it.
+private struct Fetched {
+    var usage: Usage?
+    var failure: UsageFailure?
+    var loginExpires: Date?
 }
 
 // MARK: - ChatGPT
@@ -102,48 +94,87 @@ private func fetchChatGPTLimits(_ binary: String) -> [String: Any]? {
     }
 }
 
-// MARK: - Claude (live)
+// MARK: - Claude
 
-/// Claude Code's current login token, read through macOS's own `security` tool, the same
-/// way Claude Code reads it. Returns nil when there is none or it has expired: Sessionbar
-/// never refreshes or stores the token, since refreshing would sign Claude Code out.
-/// Why the last Claude lookup produced nothing, for `--print`. Never contains the token.
-var claudeUsageNote: String?
+/// The Terminal command that signs Claude Code in, for the panel's "copy" button.
+let claudeSignInCommand = #""$(ls -d ~/Library/Application\ Support/Claude/claude-code/*/*/claude.app/Contents/MacOS/claude | tail -1)" auth login"#
 
-private func claudeAccessToken() -> String? {
+private let signInHint = "Sign in from Terminal to see limits"
+
+/// The Claude Code command-line tool: the newest one inside the Claude desktop app's
+/// support folder, or one installed separately.
+private func claudeTool() -> String? {
+    let fm = FileManager.default
+    let home = fm.homeDirectoryForCurrentUser
+    let root = home.appendingPathComponent("Library/Application Support/Claude/claude-code")
+    var found: [(Date, String)] = []
+    for a in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
+        for b in (try? fm.contentsOfDirectory(at: a, includingPropertiesForKeys: nil)) ?? [] {
+            let exe = b.appendingPathComponent("claude.app/Contents/MacOS/claude")
+            guard fm.isExecutableFile(atPath: exe.path) else { continue }
+            let date = (try? exe.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            found.append((date ?? .distantPast, exe.path))
+        }
+    }
+    if let newest = found.max(by: { $0.0 < $1.0 }) { return newest.1 }
+    return ["\(home.path)/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
+        .first { fm.isExecutableFile(atPath: $0) }
+}
+
+/// Runs a tool and returns its output, or nil if it failed or ran past `timeout` seconds.
+func runTool(_ path: String, _ arguments: [String], timeout: TimeInterval = 15) -> Data? {
     let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
-    process.arguments = ["find-generic-password", "-s", "Claude Code-credentials", "-w"]
+    process.executableURL = URL(fileURLWithPath: path)
+    process.arguments = arguments
     let output = Pipe()
     process.standardOutput = output
     process.standardError = FileHandle.nullDevice
-    guard (try? process.run()) != nil else { claudeUsageNote = "could not run the security tool"; return nil }
+    process.standardInput = FileHandle.nullDevice
+    guard (try? process.run()) != nil else { return nil }
+    DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { if process.isRunning { process.terminate() } }
     let data = output.fileHandleForReading.readDataToEndOfFile()
     process.waitUntilExit()
-    guard process.terminationStatus == 0 else {
-        claudeUsageNote = "the Keychain gave no Claude Code login (security exit \(process.terminationStatus))"
-        return nil
+    return process.terminationStatus == 0 ? data : nil
+}
+
+private enum Login {
+    case ok(token: String, expires: Date?)
+    case expired
+    case missing(UsageFailure)
+}
+
+/// Claude Code's login, read through macOS's own `security` tool, the same way Claude Code
+/// reads it. Sessionbar never refreshes or stores the token itself.
+private func claudeLogin() -> Login {
+    guard let data = runTool("/usr/bin/security", ["find-generic-password", "-s", "Claude Code-credentials", "-w"]) else {
+        return .missing(UsageFailure(hint: signInHint, detail: "the Keychain has no Claude Code login"))
     }
+    return claudeLogin(fromKeychain: data)
+}
+
+/// Reads the login out of the Keychain entry's contents.
+private func claudeLogin(fromKeychain data: Data, now: Date = Date()) -> Login {
     guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
           let oauth = root["claudeAiOauth"] as? [String: Any],
           let token = oauth["accessToken"] as? String, !token.isEmpty
     else {
-        // Describe the shape only (field names, size), never the contents.
-        let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        let shape = parsed.map { root in
-            "fields: " + root.keys.sorted().map { k in
-                (root[k] as? [String: Any]).map { "\(k){\($0.keys.sorted().joined(separator: ","))}" } ?? k
-            }.joined(separator: ", ")
-        } ?? "not JSON, \(data.count) bytes, hex-looking: \(data.prefix(64).allSatisfy { "0123456789abcdefABCDEF\n".utf8.contains($0) })"
-        claudeUsageNote = "the Keychain entry is not in the expected format (\(shape))"
-        return nil
+        // The entry exists but holds no Claude account login (only connector logins, say).
+        return .missing(UsageFailure(hint: signInHint, detail: "the Keychain entry holds no Claude account login"))
     }
-    let expires = num(oauth["expiresAt"])  // ms
-    if expires > 0 && expires < Date().timeIntervalSince1970 * 1000 {
-        claudeUsageNote = "the Claude Code login has expired; it renews when Claude Code next runs"
-        return nil
+    let ms = num(oauth["expiresAt"])
+    let expires = ms > 0 ? Date(timeIntervalSince1970: ms / 1000) : nil
+    if let expires, expires < now { return .expired }
+    return .ok(token: token, expires: expires)
+}
+
+/// Whether the Keychain contents hold a usable login, for the self-test: "ok", "expired"
+/// or "missing".
+func claudeLoginState(fromKeychain data: Data, now: Date) -> String {
+    switch claudeLogin(fromKeychain: data, now: now) {
+    case .ok: return "ok"
+    case .expired: return "expired"
+    case .missing: return "missing"
     }
-    return token
 }
 
 private let isoFormats: [ISO8601DateFormatter] = {
@@ -155,37 +186,61 @@ private let isoFormats: [ISO8601DateFormatter] = {
     }
 }()
 
+private var lastRenewal = Date.distantPast  // touched only by the Claude lookup, one at a time
+
 /// Asks the service behind Claude Code's /usage screen for the account's limits. This is
 /// not a public API: it can change or stop working without notice. Blocks; call it off the
 /// main thread.
-private func fetchClaudeUsage() -> Usage? {
-    guard let token = claudeAccessToken(), let url = URL(string: "https://api.anthropic.com/api/oauth/usage") else { return nil }
+private func fetchClaudeUsage() -> Fetched {
+    var login = claudeLogin()
+    if case .expired = login, Date().timeIntervalSince(lastRenewal) > 600, let tool = claudeTool() {
+        // An expired login is Claude Code's to renew. Ask the tool for its status, which
+        // lets it renew what it owns, then look again. Best effort, at most every 10 minutes.
+        lastRenewal = Date()
+        _ = runTool(tool, ["auth", "status"], timeout: 20)
+        login = claudeLogin()
+    }
+    let token: String, expires: Date?
+    switch login {
+    case .missing(let failure): return Fetched(failure: failure)
+    case .expired:
+        return Fetched(failure: UsageFailure(hint: "Sign-in expired · sign in from Terminal again",
+                                             detail: "the Claude Code login has expired"))
+    case .ok(let t, let e): (token, expires) = (t, e)
+    }
+
+    guard let url = URL(string: "https://api.anthropic.com/api/oauth/usage") else { return Fetched() }
     var request = URLRequest(url: url, timeoutInterval: 15)
     request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
     request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
     request.setValue("application/json", forHTTPHeaderField: "Accept")
     var body: Data?
-    var failure = "no response"
+    var status: Int?
+    var networkError = "no response"
     let done = DispatchSemaphore(value: 0)
     URLSession(configuration: .ephemeral).dataTask(with: request) { data, response, error in
-        let status = (response as? HTTPURLResponse)?.statusCode
+        status = (response as? HTTPURLResponse)?.statusCode
         if status == 200 { body = data }
-        else { failure = status.map { "the usage service answered HTTP \($0)" } ?? "network error: \(error?.localizedDescription ?? "unknown")" }
+        if let error { networkError = error.localizedDescription }
         done.signal()
     }.resume()
     done.wait()
-    guard let body else { claudeUsageNote = failure; return nil }
-    guard let root = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
-        claudeUsageNote = "the usage service's answer was not understood"
-        return nil
-    }
 
-    guard let usage = claudeUsage(fromResponse: root) else {
-        claudeUsageNote = "the answer had no limits in it (fields: \(root.keys.sorted().joined(separator: ", ")))"
-        return nil
+    if status == 401 || status == 403 {
+        return Fetched(failure: UsageFailure(hint: "Sign-in no longer valid · sign in from Terminal again",
+                                             detail: "the usage service refused the login (HTTP \(status!))"), loginExpires: expires)
     }
-    claudeUsageNote = nil
-    return usage
+    guard let body else {
+        let detail = status.map { "the usage service answered HTTP \($0)" } ?? "network error: \(networkError)"
+        return Fetched(failure: UsageFailure(hint: "Limits unavailable right now", detail: detail), loginExpires: expires)
+    }
+    guard let root = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+          let usage = claudeUsage(fromResponse: root)
+    else {
+        return Fetched(failure: UsageFailure(hint: "Limits unavailable right now",
+                                             detail: "the usage service's answer had no limits in it"), loginExpires: expires)
+    }
+    return Fetched(usage: usage, loginExpires: expires)
 }
 
 /// Turns the usage service's answer into limits. `utilization` is percent used.
@@ -201,44 +256,63 @@ func claudeUsage(fromResponse root: [String: Any], now: Date = Date()) -> Usage?
     return Usage(source: .claude, fiveHour: five, week: week, updated: now)
 }
 
-/// Turns the Codex tool's `rateLimits` answer into limits. "primary" is the 5-hour window
-/// and "secondary" the weekly one; `usedPercent` is percent used.
+/// Turns the Codex tool's `rateLimits` answer into limits; `usedPercent` is percent used.
+/// The short window is shown as "5h" and the long one as "Week". They are told apart by
+/// their length when the answer gives it, else by position (primary, then secondary).
 func chatGPTUsage(fromLimits limits: [String: Any], now: Date = Date()) -> Usage? {
-    func w(_ key: String) -> UsageWindow? {
-        guard let d = limits[key] as? [String: Any], d["usedPercent"] is NSNumber else { return nil }
+    func w(_ d: [String: Any]?) -> UsageWindow? {
+        guard let d, d["usedPercent"] is NSNumber else { return nil }
         let resets = num(d["resetsAt"])
         if resets > 0 && resets < now.timeIntervalSince1970 { return UsageWindow(left: 100, resets: nil) }
         return UsageWindow(left: min(100, max(0, 100 - num(d["usedPercent"]))),
                            resets: resets > 0 ? Date(timeIntervalSince1970: resets) : nil)
     }
-    if w("primary") == nil && w("secondary") == nil { return nil }
-    return Usage(source: .chatGPT, fiveHour: w("primary"), week: w("secondary"), updated: now)
+    var short = limits["primary"] as? [String: Any], long = limits["secondary"] as? [String: Any]
+    let day = 1440.0
+    let a = num(short?["windowDurationMins"]), b = num(long?["windowDurationMins"])
+    if (a >= day && long == nil) || (b > 0 && b < day && short == nil) || (a >= day && b > 0 && b < day) {
+        swap(&short, &long)
+    }
+    if w(short) == nil && w(long) == nil { return nil }
+    return Usage(source: .chatGPT, fiveHour: w(short), week: w(long), updated: now)
 }
 
-private func fetchChatGPTUsage() -> Usage? {
-    guard let binary = codexBinary(), let limits = fetchChatGPTLimits(binary) else { return nil }
-    return chatGPTUsage(fromLimits: limits)
+private func fetchChatGPTUsage() -> Fetched {
+    // No ChatGPT app and no Codex tool: nothing to show, and nothing wrong.
+    guard let binary = codexBinary() else { return Fetched() }
+    guard let limits = fetchChatGPTLimits(binary), let usage = chatGPTUsage(fromLimits: limits) else {
+        return Fetched(failure: UsageFailure(hint: "Limits unavailable · is ChatGPT signed in?",
+                                             detail: "ChatGPT's Codex tool gave no limits"))
+    }
+    return Fetched(usage: usage)
 }
 
-// MARK: - Live figures, cached
+// MARK: - Live figures, cached (main thread only)
 
 private var live: [Source: Usage] = [:]
+private var failures: [Source: UsageFailure] = [:]
 private var fetchedAt: [Source: Date] = [:]
 private var fetching: Set<Source> = []
+private(set) var claudeLoginExpires: Date?
+
+/// How long figures may still be shown after a lookup has failed.
+let usageGrace: TimeInterval = 5 * 60
 
 /// Fetches each enabled app's limits in the background if its last attempt is older than
-/// `maxAge`, calling `done` on the main thread after each one. A failed fetch keeps the
-/// previous figures, which dim in the panel once they are stale.
+/// `maxAge`, calling `done` on the main thread after each one.
 func refreshLiveUsage(maxAge: TimeInterval, done: @escaping () -> Void) {
     for source in [Source.claude, .chatGPT] where source.isEnabled && !fetching.contains(source)
         && Date().timeIntervalSince(fetchedAt[source] ?? .distantPast) > maxAge {
         fetching.insert(source)
         DispatchQueue.global(qos: .utility).async {
-            let usage = source == .claude ? fetchClaudeUsage() : fetchChatGPTUsage()
+            let fetched = source == .claude ? fetchClaudeUsage() : fetchChatGPTUsage()
             DispatchQueue.main.async {
                 fetching.remove(source)
                 fetchedAt[source] = Date()
-                if let usage { live[source] = usage }
+                failures[source] = fetched.failure
+                if let usage = fetched.usage { live[source] = usage }
+                else if fetched.failure == nil { live[source] = nil }
+                if source == .claude { claudeLoginExpires = fetched.loginExpires }
                 done()
             }
         }
@@ -248,10 +322,22 @@ func refreshLiveUsage(maxAge: TimeInterval, done: @escaping () -> Void) {
 /// True while a fetch started by `refreshLiveUsage` is still under way.
 var isFetchingUsage: Bool { !fetching.isEmpty }
 
+/// Why an app's last lookup failed, for `--print`.
+func usageFailure(_ source: Source) -> UsageFailure? { failures[source] }
+
+/// What the panel shows for one app, from its last figures and last failure: figures while
+/// they are current, a hint once a failed lookup has made them older than `grace`.
+func shownUsage(_ source: Source, figures: Usage?, failure: UsageFailure?, now: Date = Date(),
+                grace: TimeInterval = usageGrace) -> Usage? {
+    guard let failure else { return figures }
+    if let figures, now.timeIntervalSince(figures.updated) < grace { return figures }
+    return Usage(source: source, fiveHour: nil, week: nil, updated: now, problem: failure.hint)
+}
+
 func loadUsages() -> [Usage] {
-    // Claude: the live figures, else whatever the optional status line script saved.
-    [Source.claude.isEnabled ? live[.claude] ?? loadClaudeUsage() : nil,
-     Source.chatGPT.isEnabled ? live[.chatGPT] : nil].compactMap { $0 }
+    [Source.claude, .chatGPT].compactMap { source in
+        source.isEnabled ? shownUsage(source, figures: live[source], failure: failures[source]) : nil
+    }
 }
 
 func until(_ date: Date) -> String {

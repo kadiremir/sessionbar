@@ -2,6 +2,7 @@
 // the panel shows. No network, no Keychain; exits non-zero if any check fails.
 // Scripts/test.sh runs this, then compares live figures between two independent reads.
 import Foundation
+import SQLite3
 
 func runSelfTest() -> Bool {
     var failed = 0, passed = 0
@@ -44,6 +45,114 @@ func runSelfTest() -> Bool {
     check("ChatGPT: a window past its reset shows 100% left",
           chatGPTUsage(fromLimits: ["primary": ["usedPercent": 81, "resetsAt": earlier.timeIntervalSince1970]], now: now)?.fiveHour?.left == 100)
     check("ChatGPT: an answer without limits gives nothing", chatGPTUsage(fromLimits: ["credits": [:]], now: now) == nil)
+
+    // ChatGPT windows are told apart by their length, not only by position.
+    let swapped = chatGPTUsage(fromLimits: [
+        "primary": ["usedPercent": 13, "windowDurationMins": 10080],
+        "secondary": ["usedPercent": 81, "windowDurationMins": 300],
+    ], now: now)
+    check("ChatGPT: a weekly window listed first still shows as Week", swapped?.week?.left == 87 && swapped?.fiveHour?.left == 19)
+    let weeklyOnly = chatGPTUsage(fromLimits: ["primary": ["usedPercent": 40, "windowDurationMins": 10080]], now: now)
+    check("ChatGPT: a lone weekly window shows as Week", weeklyOnly?.week?.left == 60 && weeklyOnly?.fiveHour == nil)
+
+    // A failed lookup must never leave old numbers on screen for long.
+    let figures = Usage(source: .claude, fiveHour: UsageWindow(left: 50, resets: nil), week: nil, updated: now)
+    let failure = UsageFailure(hint: "Sign-in expired", detail: "x")
+    check("No failure: figures are shown", shownUsage(.claude, figures: figures, failure: nil, now: now) == figures)
+    check("Failure just now: recent figures stay", shownUsage(.claude, figures: figures, failure: failure, now: now.addingTimeInterval(60)) == figures)
+    let late = shownUsage(.claude, figures: figures, failure: failure, now: now.addingTimeInterval(6 * 60))
+    check("Failure for over 5 minutes: a hint replaces the figures", late?.problem == "Sign-in expired" && late?.fiveHour == nil)
+    check("Failure with no figures: a hint is shown", shownUsage(.claude, figures: nil, failure: failure, now: now)?.problem != nil)
+    check("No figures and no failure: no row", shownUsage(.chatGPT, figures: nil, failure: nil, now: now) == nil)
+
+    // Claude login as stored in the Keychain.
+    func keychain(_ object: [String: Any]) -> Data { try! JSONSerialization.data(withJSONObject: object) }
+    let future = (now.timeIntervalSince1970 + 3600) * 1000, past = (now.timeIntervalSince1970 - 60) * 1000
+    check("Claude login: a current login is usable",
+          claudeLoginState(fromKeychain: keychain(["claudeAiOauth": ["accessToken": "t", "expiresAt": future]]), now: now) == "ok")
+    check("Claude login: an expired login is not used",
+          claudeLoginState(fromKeychain: keychain(["claudeAiOauth": ["accessToken": "t", "expiresAt": past]]), now: now) == "expired")
+    check("Claude login: connector logins alone count as missing",
+          claudeLoginState(fromKeychain: keychain(["mcpOAuth": ["x": [:]]]), now: now) == "missing")
+    check("Claude login: unreadable contents count as missing",
+          claudeLoginState(fromKeychain: Data("nope".utf8), now: now) == "missing")
+
+    // Deleted and archived sessions must drop out of the list, for both apps.
+    let fm = FileManager.default
+    let tmp = fm.temporaryDirectory.appendingPathComponent("sessionbar-selftest-\(ProcessInfo.processInfo.processIdentifier)")
+    try? fm.removeItem(at: tmp)
+    try? fm.createDirectory(at: tmp.appendingPathComponent("a/b"), withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: tmp) }
+    func record(_ id: String, archived: Bool = false) -> URL {
+        let url = tmp.appendingPathComponent("a/b/local_\(id).json")
+        let d: [String: Any] = ["sessionId": "local_\(id)", "title": id, "cwd": "/tmp/x", "isArchived": archived,
+                                "latestUserFrameAt": 1000, "lastTurnEdgeAt": 2000, "lastFocusedAt": 3000]
+        try? JSONSerialization.data(withJSONObject: d).write(to: url)
+        return url
+    }
+    let keep = record("keep"), gone = record("gone")
+    _ = record("archived", archived: true)
+    _ = keep
+    var titles = Set(loadClaudeSessions(root: tmp).map(\.title))
+    check("Claude: live sessions are listed, archived ones are not", titles == ["keep", "gone"])
+    try? fm.removeItem(at: gone)
+    titles = Set(loadClaudeSessions(root: tmp).map(\.title))
+    check("Claude: a deleted session disappears", titles == ["keep"])
+
+    func sql(_ path: String, _ statements: String) {
+        var db: OpaquePointer?
+        sqlite3_open(path, &db)
+        sqlite3_exec(db, statements, nil, nil, nil)
+        sqlite3_close(db)
+    }
+    let state = tmp.appendingPathComponent("state_1.sqlite").path
+    sql(state, """
+        CREATE TABLE threads (id TEXT, name TEXT, title TEXT, first_user_message TEXT, cwd TEXT, recency_at_ms INTEGER,
+            updated_at_ms INTEGER, git_branch TEXT, model TEXT, rollout_path TEXT, archived INTEGER, preview TEXT,
+            attached_thread_parent_id TEXT, source TEXT);
+        CREATE TABLE thread_read_receipts (thread_id TEXT, first_unread_turn TEXT);
+        INSERT INTO threads VALUES ('selftest-t1','','keep','', '/tmp/x', 5000, 5000, 'main', 'gpt-5', '', 0, 'p', NULL, 'cli');
+        INSERT INTO threads VALUES ('selftest-t2','','gone','', '/tmp/x', 4000, 4000, 'main', 'gpt-5', '', 0, 'p', NULL, 'cli');
+        INSERT INTO threads VALUES ('selftest-t3','','archived','', '/tmp/x', 3000, 3000, 'main', 'gpt-5', '', 1, 'p', NULL, 'cli');
+        """)
+    check("ChatGPT threads: archived ones are not listed",
+          Set(loadCodingThreads(database: state).map(\.title)) == ["keep", "gone"])
+    sql(state, "DELETE FROM threads WHERE id = 'selftest-t2'")
+    check("ChatGPT threads: a deleted thread disappears", loadCodingThreads(database: state).map(\.title) == ["keep"])
+
+    let catalog = tmp.appendingPathComponent("codex.db").path
+    sql(catalog, """
+        CREATE TABLE active_chat_turns (thread_id TEXT, observed_at_ms INTEGER);
+        CREATE TABLE local_thread_catalog (thread_id TEXT, display_title TEXT, source_recency_at REAL,
+            source_updated_at REAL, source_kind TEXT, missing_candidate INTEGER);
+        INSERT INTO local_thread_catalog VALUES ('c1','keep',50,50,'chatgpt',0);
+        INSERT INTO local_thread_catalog VALUES ('c2','gone',40,40,'chatgpt',0);
+        INSERT INTO local_thread_catalog VALUES ('c3','flagged',30,30,'chatgpt',0);
+        """)
+    check("ChatGPT chats: all present chats are listed", loadChats(database: catalog).count == 3)
+    sql(catalog, "DELETE FROM local_thread_catalog WHERE thread_id = 'c2'; UPDATE local_thread_catalog SET missing_candidate = 1 WHERE thread_id = 'c3'")
+    check("ChatGPT chats: deleted and missing chats disappear", loadChats(database: catalog).map(\.title) == ["keep"])
+
+    // The header's cup and bell.
+    let all = watchOutcome(working: ["a"], previous: ["a", "b"], awake: true, notify: true)
+    check("Bell: a session that just stopped is announced, once", all.finished == ["b"])
+    check("Bell: nothing is announced while everything still works",
+          watchOutcome(working: ["a"], previous: ["a"], awake: true, notify: true).finished.isEmpty)
+    check("Cup: the display is held while anything works", all.holdDisplay)
+    check("Cup: nothing working, nothing held", !watchOutcome(working: [], previous: ["a"], awake: true, notify: false).holdDisplay)
+    check("Switches off: nothing announced, nothing held",
+          { let o = watchOutcome(working: ["a"], previous: ["a", "b"], awake: false, notify: false); return o.finished.isEmpty && !o.holdDisplay }())
+
+    // Keep-awake really holds macOS's display assertion, and lets go of it.
+    func holdsDisplay() -> Bool {
+        let out = runTool("/usr/bin/pmset", ["-g", "assertions"]).map { String(decoding: $0, as: UTF8.self) } ?? ""
+        return out.contains("Sessionbar: a session is working")
+    }
+    let keeper = DisplayAwake()
+    keeper.set(true)
+    check("Keep-awake holds the display awake (seen in pmset)", keeper.isHeld && holdsDisplay())
+    keeper.set(false)
+    check("Keep-awake lets go when switched off", !keeper.isHeld && !holdsDisplay())
 
     // Staleness and labels.
     check("Figures older than 15 minutes count as stale",

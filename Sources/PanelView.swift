@@ -31,6 +31,11 @@ final class Store: ObservableObject {
     @Published var followsSystem = true   // false once the user picked dark or light
     @Published var enabled: [Source: Bool] = [.claude: true, .chatGPT: true]
 
+    /// Keep the display awake while sessions work / announce sessions that stop. Kept.
+    @Published var awakeAll = false
+    @Published var notifyAll = false
+    var setWatch: (_ awake: Bool, _ notify: Bool) -> Void = { _, _ in }
+
     var open: (Session) -> Void = { _ in }
     var openApp: (Source) -> Void = { _ in }
     var setEnabled: (Source, Bool) -> Void = { _, _ in }
@@ -113,7 +118,7 @@ struct PanelView: View {
                 .padding(.horizontal, 16).padding(.bottom, 10)
             }
             if store.searchOpen || !store.query.isEmpty { search }
-            filters
+            controls
             list
             footer
         }
@@ -135,39 +140,41 @@ struct PanelView: View {
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(brand))
             VStack(alignment: .leading, spacing: 1) {
                 Text("Sessions").font(.system(size: 14, weight: .semibold))
-                Text(store.summary).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                Text(store.summary).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.85)
                     .contentTransition(.numericText())
             }
-            Spacer()
-            IconButton(symbol: "magnifyingglass", help: "Search (⌘K)", plain: true) {
-                store.searchOpen.toggle()
-                if !store.searchOpen { store.query = "" }
-            }
-            IconButton(symbol: store.dark ? "sun.max" : "moon",
-                       help: store.dark ? "Switch to light appearance" : "Switch to dark appearance", plain: true) {
-                store.setAppearance(store.dark ? "light" : "dark")
-            }
-            Menu {
-                Toggle("Match system appearance", isOn: Binding(
-                    get: { store.followsSystem },
-                    set: { store.setAppearance($0 ? nil : (store.dark ? "dark" : "light")) }))
-                Toggle("Launch at login", isOn: Binding(get: { store.launchAtLogin }, set: { store.setLaunchAtLogin($0) }))
-                Divider()
-                ForEach([Source.claude, .chatGPT], id: \.self) { source in
-                    Toggle("Show \(source.rawValue) sessions", isOn: Binding(
-                        get: { store.enabled[source] ?? true }, set: { store.setEnabled(source, $0) }))
+            Spacer(minLength: 4)
+            HStack(spacing: 1) {
+                IconButton(symbol: "magnifyingglass", help: "Search (⌘K)", plain: true) {
+                    store.searchOpen.toggle()
+                    if !store.searchOpen { store.query = "" }
                 }
-                Divider()
-                ForEach(store.sources, id: \.self) { source in
-                    Button("Open \(source.rawValue)") { store.openApp(source) }
+                IconButton(symbol: store.dark ? "sun.max" : "moon",
+                           help: store.dark ? "Switch to light appearance" : "Switch to dark appearance", plain: true) {
+                    store.setAppearance(store.dark ? "light" : "dark")
                 }
-                Divider()
-                Button("Quit Sessionbar") { NSApp.terminate(nil) }
-            } label: {
-                Image(systemName: "gearshape").font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
+                Menu {
+                    Toggle("Match system appearance", isOn: Binding(
+                        get: { store.followsSystem },
+                        set: { store.setAppearance($0 ? nil : (store.dark ? "dark" : "light")) }))
+                    Toggle("Launch at login", isOn: Binding(get: { store.launchAtLogin }, set: { store.setLaunchAtLogin($0) }))
+                    Divider()
+                    ForEach([Source.claude, .chatGPT], id: \.self) { source in
+                        Toggle("Show \(source.rawValue) sessions", isOn: Binding(
+                            get: { store.enabled[source] ?? true }, set: { store.setEnabled(source, $0) }))
+                    }
+                    Divider()
+                    ForEach(store.sources, id: \.self) { source in
+                        Button("Open \(source.rawValue)") { store.openApp(source) }
+                    }
+                    Divider()
+                    Button("Quit Sessionbar") { NSApp.terminate(nil) }
+                } label: {
+                    Image(systemName: "gearshape").font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .frame(width: 24, height: 24)
             }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .frame(width: 24, height: 24)
         }
         .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 10)
     }
@@ -195,7 +202,7 @@ struct PanelView: View {
                 let on = store.filter == f
                 Text(f == .all ? f.rawValue : "\(f.rawValue) · \(store.count(f))")
                     .font(.system(size: 11.5, weight: on ? .medium : .regular))
-                    .monospacedDigit()
+                    .monospacedDigit().lineLimit(1).minimumScaleFactor(0.85)
                     .foregroundStyle(on ? .primary : .secondary)
                     .frame(maxWidth: .infinity).frame(height: 22)
                     .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(on ? 0.12 : 0)))
@@ -205,6 +212,27 @@ struct PanelView: View {
         }
         .padding(2)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.06)))
+    }
+
+    /// The filters, and beside them the two switches for sessions that are working.
+    var controls: some View {
+        HStack(spacing: 6) {
+            filters
+            HStack(spacing: 2) {
+                WatchSwitch(symbol: "cup.and.saucer", label: "Awake", on: store.awakeAll,
+                            help: store.awakeAll ? "Keeping the display awake while any session is working. Click to turn off."
+                                                 : "Keep the display awake while any session is working") {
+                    store.setWatch(!store.awakeAll, store.notifyAll)
+                }
+                WatchSwitch(symbol: "bell", label: "Notify", on: store.notifyAll,
+                            help: store.notifyAll ? "Popup and sound whenever a session finishes or needs you. Click to turn off."
+                                                  : "Popup and sound whenever a session finishes or needs you") {
+                    store.setWatch(store.awakeAll, !store.notifyAll)
+                }
+            }
+            .padding(2)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.06)))
+        }
         .padding(.horizontal, 12).padding(.bottom, 6)
     }
 
@@ -270,8 +298,37 @@ struct PanelView: View {
 
 // MARK: - Usage
 
+/// One of the two switches beside the filters: an icon while off, a filled pill with its
+/// name while on.
+struct WatchSwitch: View {
+    let symbol: String
+    let label: String
+    let on: Bool
+    let help: String
+    let action: () -> Void
+    @StateObject private var hover = Flag()
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: on ? symbol + ".fill" : symbol).font(.system(size: 11, weight: .medium))
+            if on { Text(label).font(.system(size: 11, weight: .medium)).fixedSize() }
+        }
+        .foregroundStyle(on ? AnyShapeStyle(Color.white) : AnyShapeStyle(hover.on ? .primary : .secondary))
+        .padding(.horizontal, on ? 8 : 0)
+        .frame(minWidth: 28).frame(height: 22)
+        .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .fill(on ? brand.opacity(hover.on ? 0.85 : 1) : Color.primary.opacity(hover.on ? 0.12 : 0)))
+        .contentShape(Rectangle())
+        .onHover { hover.on = $0 }
+        .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { action() } }
+        .help(help)
+        .accessibilityLabel(label)
+    }
+}
+
 struct UsageRow: View {
     let usage: Usage
+    @StateObject private var copied = Flag()
 
     var body: some View {
         HStack(spacing: 12) {
@@ -279,11 +336,26 @@ struct UsageRow: View {
                 Image(nsImage: icon).resizable().interpolation(.high).frame(width: 16, height: 16)
                     .help("\(usage.source.rawValue) limits")
             }
-            Group {
-                if let w = usage.fiveHour { meter("5h", w) }
-                if let w = usage.week { meter("Week", w) }
+            if let problem = usage.problem {
+                Text(problem).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                Spacer(minLength: 0)
+                if usage.source == .claude {
+                    Button(copied.on ? "Copied" : "Copy command") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(claudeSignInCommand, forType: .string)
+                        copied.on = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { copied.on = false }
+                    }
+                    .buttonStyle(.plain).font(.system(size: 11, weight: .medium)).foregroundStyle(brand)
+                    .help("Copies the sign-in command. Paste it into Terminal, then approve in the browser.")
+                }
+            } else {
+                Group {
+                    if let w = usage.fiveHour { meter("5h", w) }
+                    if let w = usage.week { meter("Week", w) }
+                }
+                .opacity(usage.isStale ? 0.55 : 1)
             }
-            .opacity(usage.isStale ? 0.55 : 1)
         }
     }
 
@@ -512,6 +584,7 @@ struct Kbd: View {
 
 struct IconButton: View {
     let symbol: String
+    var active = false
     let help: String
     var plain = false
     let action: () -> Void
@@ -519,10 +592,11 @@ struct IconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: plain ? 13 : 11, weight: .medium))
-                .foregroundStyle(hover.on ? .primary : .secondary)
+                .foregroundStyle(active ? AnyShapeStyle(brand) : AnyShapeStyle(hover.on ? .primary : .secondary))
                 .frame(width: 24, height: 24)
                 .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Color.primary.opacity(plain ? (hover.on ? 0.09 : 0) : (hover.on ? 0.18 : 0.11))))
+                    .fill(active ? brand.opacity(hover.on ? 0.3 : 0.2)
+                                 : Color.primary.opacity(plain ? (hover.on ? 0.09 : 0) : (hover.on ? 0.18 : 0.11))))
         }
         .buttonStyle(.plain)
         .onHover { hover.on = $0 }

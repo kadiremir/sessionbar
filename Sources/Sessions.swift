@@ -106,9 +106,11 @@ func gitBranch(_ cwd: String) -> String? {
     return nil
 }
 
-func loadClaudeSessions() -> [Session] {
+/// A session deleted in the Claude app loses its record file and an archived one is
+/// flagged in it; either way it drops out here at the next refresh.
+func loadClaudeSessions(root: URL = sessionsRoot) -> [Session] {
     let fm = FileManager.default
-    guard let e = fm.enumerator(at: sessionsRoot, includingPropertiesForKeys: nil) else { return [] }
+    guard let e = fm.enumerator(at: root, includingPropertiesForKeys: nil) else { return [] }
     var out: [Session] = []
     for case let url as URL in e {
         let name = url.lastPathComponent

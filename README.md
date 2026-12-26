@@ -28,6 +28,8 @@ panel, newest first, with their status. Click one and you are back in it.
 | 🟠 **Waiting on you** | Sessions that stopped on a question float to the top as a card, with the question and an *Answer* button. |
 | 🟢 **Working** | A spinning ring around the app icon while a session is busy. |
 | 🔵 **Unread** | A blue badge on sessions that finished while you were elsewhere. |
+| ☕ **Keep awake** | Switch on the cup and the display stays awake for as long as any session is working. |
+| 🔔 **Tell me when it's done** | Switch on the bell for a popup and a sound whenever a session finishes or needs you. |
 | 📊 **Usage limits** | How much of your 5-hour and weekly limits is left, one row per app, read live. |
 | 🔎 **Search and filters** | Just start typing. Or filter by *All*, *Active*, *Unread*. |
 | ⌨️ **Keyboard first** | `↑` `↓` `↵` to move and open, `⌘1`–`⌘9` to jump, `esc` to close. |
@@ -92,14 +94,20 @@ once and save a login other tools can read. There is nothing to install.
 
 If you already have the `claude` command installed, `claude auth login` does the same.
 
-> **Good to know:** this login expires after a while if the terminal tool is not used.
-> When the Claude row dims or disappears, run the sign-in command again.
+Until you sign in, the Claude row tells you so and offers the command to copy:
+
+<p><img src="docs/panel-signed-out.png" width="340" alt="Sessionbar with the Claude sign-in hint"></p>
+
+> **Good to know:** this login lasts about 8 hours. When it runs out, Sessionbar asks
+> Claude Code to renew it; if that does not work, the row shows "Sign-in expired" with
+> the command to copy, rather than old numbers.
 
 ## Usage limits, in detail
 
 The percentages are what is **left**, the same way both apps show them. Figures are
 fetched every 5 minutes, every minute while the panel is open, and each time you open it.
-Figures older than 15 minutes are dimmed. Hover a meter for its reset time.
+Hover a meter for its reset time. Sessionbar never shows numbers it cannot stand behind:
+if a lookup keeps failing for 5 minutes, the row shows a short hint instead.
 
 - **ChatGPT** — Sessionbar asks the Codex tool that ships inside the ChatGPT app
   (`codex app-server`, one `account/rateLimits/read` request). The tool uses the login it
@@ -109,6 +117,22 @@ Figures older than 15 minutes are dimmed. Hover a meter for its reset time.
   `/usage` screen. The token is used for that one request and is never stored, logged or
   refreshed. This is not a public API and may stop working one day. If you would rather
   not have it, switch Claude off in the gear menu, or skip the sign-in above.
+
+## Deleted and archived sessions
+
+Delete or archive a session in Claude or ChatGPT and it leaves Sessionbar at the next
+refresh, within 5 seconds. A ChatGPT chat deleted on another device disappears once the
+ChatGPT app on this Mac has synced.
+
+## Keep awake and "tell me when it's done"
+
+Two switches sit beside the filters. They cover every session and stay on until you
+switch them off; a switch that is on turns indigo and shows its name.
+
+- **Cup** — holds the display awake through macOS's own power setting (the one
+  `caffeinate -d` uses) for as long as any session is working. Sessionbar must be running.
+- **Bell** — whenever a session stops, a small popup appears under the menu bar with a
+  sound. Click it to jump to the session. It says *Finished* or *Waiting on you*.
 
 ## Is it safe?
 
@@ -151,8 +175,9 @@ read it says why: no login in the Keychain, login expired, or service unreachabl
 Scripts/test.sh
 ```
 
-builds the app, runs the self-test of the limit calculations, reads the live figures
-twice to check they are stable, and plays a sound when everything passes.
+builds the app, runs the self-test (limit calculations, deleted sessions, the switches),
+reads the live figures twice to check they are stable, and plays a sound when everything
+passes. `--demo-popup` shows the "finished" popup with a made-up session.
 
 ```sh
 Scripts/update-screenshots.sh

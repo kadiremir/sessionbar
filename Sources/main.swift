@@ -32,6 +32,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var panel: Panel!
     var timer: Timer?
     var monitors: [Any] = []
+    let displayAwake = DisplayAwake()
+    let popups = DonePopups()
+    var known: [String: Session] = [:]    // every session seen, as last seen, for the popup
+    var previousWorking: Set<String> = []
     var top: CGFloat = 0     // screen y of the panel's top edge
     var left: CGFloat = 0
     var height: CGFloat = 420
@@ -76,6 +80,15 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self?.refresh()
         }
         store.setLaunchAtLogin = { [weak self] on in self?.setLaunchAtLogin(on) }
+        store.awakeAll = UserDefaults.standard.bool(forKey: "awakeAll")
+        store.notifyAll = UserDefaults.standard.bool(forKey: "notifyAll")
+        store.setWatch = { [weak self] awake, notify in
+            UserDefaults.standard.set(awake, forKey: "awakeAll")
+            UserDefaults.standard.set(notify, forKey: "notifyAll")
+            self?.store.awakeAll = awake
+            self?.store.notifyAll = notify
+            self?.watch()
+        }
         store.setAppearance = { [weak self] choice in
             UserDefaults.standard.set(choice, forKey: "appearance")
             self?.applyAppearance()
@@ -103,6 +116,23 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self?.store.usages = loadUsages()
         }
         updateBadge()
+        watch()
+    }
+
+    /// Applies the header's switches: holds the display awake while a session is working,
+    /// and announces sessions that have just stopped.
+    func watch() {
+        for s in store.sessions { known[s.id] = s }
+        let working = Set(store.sessions.filter { $0.status == .working }.map(\.id))
+        let out = watchOutcome(working: working, previous: previousWorking, awake: store.awakeAll, notify: store.notifyAll)
+        previousWorking = working
+        displayAwake.set(out.holdDisplay)
+        for id in out.finished {
+            guard let s = known[id] else { continue }
+            popups.show(s, needsYou: s.status == .needsYou) { [weak self] in self?.open(s) }
+        }
+        let listed = Set(store.sessions.map(\.id))
+        known = known.filter { listed.contains($0.key) }
     }
 
     /// One small dot on the icon: amber if a session waits on you, else pulsing green while
@@ -254,6 +284,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 }
 
+// Writing to a helper tool that has already exited must fail quietly, not end the app.
+signal(SIGPIPE, SIG_IGN)
+
 if CommandLine.arguments.contains("--self-test") { exit(runSelfTest() ? 0 : 1) }
 
 if CommandLine.arguments.contains("--print") {
@@ -268,10 +301,25 @@ if CommandLine.arguments.contains("--print") {
     }
     refreshLiveUsage(maxAge: 0) {}  // asynchronous: wait for it here
     while isFetchingUsage { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
-    if let note = claudeUsageNote { print("Claude usage: unavailable, \(note)") }
-    for u in loadUsages() {
+    for source in [Source.claude, .chatGPT] {
+        if let f = usageFailure(source) { print("\(source.rawValue) usage: unavailable, \(f.detail)") }
+    }
+    if let expires = claudeLoginExpires {
+        print("Claude usage login: valid for another \(until(expires))")
+    }
+    for u in loadUsages() where u.problem == nil {
         print("\(u.source.rawValue) usage: 5h \(u.fiveHour?.left ?? -1)% left, week \(u.week?.left ?? -1)% left, updated \(ago(u.updated.timeIntervalSince1970 * 1000)) ago")
     }
+    exit(0)
+}
+
+// Debug: show the "finished" popup with a made-up session and play its sound.
+if CommandLine.arguments.contains("--demo-popup") {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    let popups = DonePopups()
+    if let s = sampleSessions().first(where: { $0.status == .working }) { popups.show(s, needsYou: false) {} }
+    RunLoop.main.run(until: Date().addingTimeInterval(4))
     exit(0)
 }
 
@@ -289,8 +337,9 @@ if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), CommandLine.argum
         refreshLiveUsage(maxAge: 0) {}
         while isFetchingUsage { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
     }
-    store.usages = sample ? sampleUsages() : loadUsages()
+    store.usages = sample ? sampleUsages(signedOut: args.contains("--signed-out")) : loadUsages()
     store.dark = !args.contains("--light")
+    if sample { store.notifyAll = true }  // show one switch on and one off
     store.shown = true
     let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
     let host = NSHostingView(rootView: PanelView(store: store)
