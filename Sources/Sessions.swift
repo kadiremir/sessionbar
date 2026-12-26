@@ -33,6 +33,13 @@ enum Source: String {
         }
     }
 
+    /// Whether this app's sessions and usage are shown at all (a switch in the gear menu).
+    /// A disabled app's data is not read.
+    var isEnabled: Bool {
+        get { UserDefaults.standard.object(forKey: "show\(rawValue)") as? Bool ?? true }
+        nonmutating set { UserDefaults.standard.set(newValue, forKey: "show\(rawValue)") }
+    }
+
     /// Deep link that opens one session in its app.
     func link(_ id: String) -> URL? {
         switch self {
@@ -145,7 +152,8 @@ func loadClaudeSessions() -> [Session] {
 
 /// The most recently used sessions of both apps, newest first.
 func loadSessions() -> [Session] {
-    let all = loadClaudeSessions() + loadChatGPTSessions()
+    let all = (Source.claude.isEnabled ? loadClaudeSessions() : [])
+        + (Source.chatGPT.isEnabled ? loadChatGPTSessions() : [])
     var top = Array(all.sorted { $0.lastTouched > $1.lastTouched }.prefix(maxItems))
     for i in top.indices where top[i].hasFolder && top[i].branch == nil { top[i].branch = gitBranch(top[i].cwd) }
     return top

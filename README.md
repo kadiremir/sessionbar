@@ -1,58 +1,131 @@
-# Sessionbar
+<h1 align="center">Sessionbar</h1>
 
-Unofficial macOS menu-bar companion for Claude Code sessions in the Claude desktop app,
-and for chats and coding sessions in the ChatGPT desktop app. Not affiliated with Anthropic or OpenAI.
+<p align="center">
+  <b>All your Claude and ChatGPT sessions, one click away in the macOS menu bar.</b><br>
+  <sub>Who is working? Who is waiting for you? How much of your limits is left?</sub>
+</p>
 
-The Claude app's sidebar groups sessions by project folder, which makes it hard to find
-the chat you started a few minutes ago. This puts your **10 most recent sessions, across
-all folders and both apps**, one click away in the menu bar, with their status.
+<p align="center">
+  <img src="docs/panel-dark.png" width="340" alt="Sessionbar panel in dark appearance">
+  <img src="docs/panel-light.png" width="340" alt="Sessionbar panel in light appearance">
+</p>
 
-Click the menu bar icon to open a panel:
+<p align="center"><sub>Screenshots use made-up sample data. Your sessions stay on your Mac.</sub></p>
 
-- **Waiting on you** — sessions that stopped on a question sit on top as a card, with the
-  question and an *Answer* button.
-- **Working** and **Recent** — each row shows the icon of the app it belongs to (Claude or
-  ChatGPT), title, folder, git branch and model. A spinning ring means working, a blue badge means finished but not opened yet.
-- **Filters** — *All*, *Active* (working or waiting on you) and *Unread*.
-- **Keyboard** — `↑` `↓` and `↵`, `⌘1`–`⌘9` to jump, or just type to search. `esc` closes.
-- **Hover a row** to show its folder in Finder or copy its link.
-- **Menu bar dot** — amber when a session waits on you, pulsing green while one is
-  working, blue for unread.
+---
 
-It refreshes every 5 seconds and whenever you open it. Launch at login and Quit are under
-the gear button.
+## Why?
 
-## Install
+You start a chat in Claude, another in ChatGPT, a third in some other project folder…
+and ten minutes later you are hunting through two sidebars for the one that just
+finished. Sessionbar puts your **10 most recent sessions from both apps** in one small
+panel, newest first, with their status. Click one and you are back in it.
 
-Requires macOS 13+ and the Xcode command-line tools (`xcode-select --install`).
+## What you get
+
+| | |
+|---|---|
+| 🟠 **Waiting on you** | Sessions that stopped on a question float to the top as a card, with the question and an *Answer* button. |
+| 🟢 **Working** | A spinning ring around the app icon while a session is busy. |
+| 🔵 **Unread** | A blue badge on sessions that finished while you were elsewhere. |
+| 📊 **Usage limits** | How much of your 5-hour and weekly limits is left, one row per app, read live. |
+| 🔎 **Search and filters** | Just start typing. Or filter by *All*, *Active*, *Unread*. |
+| ⌨️ **Keyboard first** | `↑` `↓` `↵` to move and open, `⌘1`–`⌘9` to jump, `esc` to close. |
+| 🌗 **Dark or light** | A sun/moon button switches appearance, or follow the system. |
+| 🎛️ **One app only?** | Switch Claude or ChatGPT off entirely in the gear menu. |
+
+The menu bar icon itself carries a small dot: **amber** when something waits on you,
+**pulsing green** while something is working, **blue** for unread.
+
+Hover a row to show its folder in Finder or copy its link. Launch at login and Quit live
+under the gear button.
+
+## Get started
+
+You need macOS 13 or later and the Xcode command-line tools (not full Xcode):
 
 ```sh
+xcode-select --install
+```
+
+Then:
+
+```sh
+git clone https://github.com/kadiremir/sessionbar.git
+cd sessionbar
 ./build.sh --install
 ```
 
-This builds the app, copies it to `~/Applications/Sessionbar.app` and launches it.
+That builds the app, copies it to `~/Applications/Sessionbar.app` and starts it. Look for
+the little spark in your menu bar.
 
-### Usage limits (optional)
+## What each feature needs
 
-The panel can show how much of your 5-hour and weekly limits is left. Claude Code only
-hands those figures to a status line script, so point it at the one in this repo by adding
-this to `~/.claude/settings.json` (use the real path):
+Everything is optional. A feature whose requirement is missing is simply hidden.
 
-```json
-"statusLine": { "type": "command", "command": "/path/to/sessionbar/Scripts/statusline-usage.sh" }
-```
+| Feature | Needs |
+|---|---|
+| Claude sessions | The Claude desktop app, with at least one Claude Code session started in it. |
+| ChatGPT chats and coding sessions | The ChatGPT desktop app in `/Applications`, signed in. |
+| Opening a session by clicking it | The app it belongs to. |
+| ChatGPT usage limits | The ChatGPT desktop app, signed in. Nothing else. |
+| Claude usage limits | A one-time sign-in from Terminal (next section). |
+| Git branch on a row | `git`, which comes with the command-line tools. Folders under Desktop, Documents and Downloads are skipped to avoid macOS permission prompts. |
+| Launch at login | Sessionbar installed in `~/Applications` or `/Applications`. |
 
-The figures update while a Claude Code session is running and are dimmed when older than
-15 minutes. Without the script the row is simply hidden.
+### One-time sign-in for Claude usage limits
+
+The Claude desktop app keeps its sign-in to itself, so Sessionbar cannot borrow it. The
+app does contain the Claude Code command-line tool, though, and that tool can sign in
+once and save a login other tools can read. There is nothing to install.
+
+1. Run this in Terminal:
+
+   ```sh
+   "$(ls -d ~/Library/Application\ Support/Claude/claude-code/*/*/claude.app/Contents/MacOS/claude | tail -1)" auth login
+   ```
+
+2. Approve it in the browser, with the same account you use in the Claude app. If macOS
+   asks whether the tool may save to the Keychain, allow it.
+
+3. Open Sessionbar. The Claude row appears within a minute.
+
+If you already have the `claude` command installed, `claude auth login` does the same.
+
+> **Good to know:** this login expires after a while if the terminal tool is not used.
+> When the Claude row dims or disappears, run the sign-in command again.
+
+## Usage limits, in detail
+
+The percentages are what is **left**, the same way both apps show them. Figures are
+fetched every 5 minutes, every minute while the panel is open, and each time you open it.
+Figures older than 15 minutes are dimmed. Hover a meter for its reset time.
+
+- **ChatGPT** — Sessionbar asks the Codex tool that ships inside the ChatGPT app
+  (`codex app-server`, one `account/rateLimits/read` request). The tool uses the login it
+  already has; Sessionbar never sees its credentials.
+- **Claude** — Sessionbar reads Claude Code's login from the macOS Keychain (through the
+  system `security` tool, as Claude Code does) and asks the service behind Claude Code's
+  `/usage` screen. The token is used for that one request and is never stored, logged or
+  refreshed. This is not a public API and may stop working one day. If you would rather
+  not have it, switch Claude off in the gear menu, or skip the sign-in above.
+
+## Is it safe?
+
+- **Read-only.** Sessionbar never writes to either app's data.
+- **Local.** Session titles, folders and questions never leave your Mac. The only network
+  request Sessionbar makes itself is the Claude usage lookup described above.
+- **Unofficial.** Not affiliated with Anthropic or OpenAI. It relies on internal details
+  of both apps, so an app update can break a feature; when that happens the feature hides
+  itself instead of showing wrong data.
 
 ## How it works
-
-Nothing is written to either app's data.
 
 **Claude** — session records in
 `~/Library/Application Support/Claude/claude-code-sessions/`, opened with
 `claude://claude.ai/epitaxy/<session-id>`. Status is inferred from timestamps in those
-records, so it is approximate: a session waiting on a permission prompt may show as working.
+records, so it is approximate: a session waiting on a permission prompt may show as
+working.
 
 **ChatGPT** — coding threads from the thread list in `~/.codex/state_<n>.sqlite` (title,
 folder, branch, model, read state) and ordinary chats from the conversation catalog in
@@ -62,17 +135,37 @@ lists it among its active turns. Sub-agent threads are left out, and so are the 
 ChatGPT imports from Claude Code, unless you carried one on in ChatGPT. There is no
 "waiting on you" signal for ChatGPT, and chats have no unread state.
 
-App icons are taken from the installed apps at run time; none are bundled.
+App icons are taken from the installed apps at run time; none are bundled. The list
+refreshes every 5 seconds and whenever you open the panel.
 
-All of this relies on internal details of both apps, not public APIs, so an app update can
-break it.
-
-Debug: print the session list, or render the panel to a PNG without showing it.
+## Troubleshooting and development
 
 ```sh
-"build/Sessionbar.app/Contents/MacOS/sessionbar" --print --chatgpt
-"build/Sessionbar.app/Contents/MacOS/sessionbar" --snapshot panel.png --sample-usage
+build/Sessionbar.app/Contents/MacOS/sessionbar --print
 ```
+
+prints the sessions and usage figures Sessionbar reads. When Claude's limits cannot be
+read it says why: no login in the Keychain, login expired, or service unreachable.
+
+```sh
+Scripts/test.sh
+```
+
+builds the app, runs the self-test of the limit calculations, reads the live figures
+twice to check they are stable, and plays a sound when everything passes.
+
+```sh
+Scripts/update-screenshots.sh
+```
+
+re-renders the screenshots above from the sample data in `Sources/Sample.swift`. To
+render the panel to a PNG without showing it:
+
+```sh
+build/Sessionbar.app/Contents/MacOS/sessionbar --snapshot panel.png --sample
+```
+
+Notes for coding agents are in [AGENTS.md](AGENTS.md).
 
 ## Ideas
 

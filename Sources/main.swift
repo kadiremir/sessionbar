@@ -70,7 +70,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.delegate = self
 
         store.open = { [weak self] s in self?.open(s) }
-        store.openClaude = { [weak self] in self?.openClaude() }
+        store.openApp = { [weak self] source in self?.openApp(source) }
+        store.setEnabled = { [weak self] source, on in
+            source.isEnabled = on
+            self?.refresh()
+        }
         store.setLaunchAtLogin = { [weak self] on in self?.setLaunchAtLogin(on) }
         store.setAppearance = { [weak self] choice in
             UserDefaults.standard.set(choice, forKey: "appearance")
@@ -91,8 +95,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func refresh() {
+        store.enabled = [.claude: Source.claude.isEnabled, .chatGPT: Source.chatGPT.isEnabled]
         store.sessions = loadSessions()
-        store.usage = loadUsage()
+        store.usages = loadUsages()
+        // Live figures: every 5 minutes in the background, every minute while open.
+        refreshLiveUsage(maxAge: panel?.isVisible == true ? 60 : 300) { [weak self] in
+            self?.store.usages = loadUsages()
+        }
         updateBadge()
     }
 
@@ -137,6 +146,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func show() {
         refresh()
+        // Opening the panel always asks for fresh limits, unless they are seconds old.
+        refreshLiveUsage(maxAge: 15) { [weak self] in self?.store.usages = loadUsages() }
         applyAppearance()
         store.launchAtLogin = SMAppService.mainApp.status == .enabled
         guard let bw = item.button?.window else { return }
@@ -227,9 +238,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let url = s.source.link(s.id) { NSWorkspace.shared.open(url) }
     }
 
-    func openClaude() {
+    func openApp(_ source: Source) {
         hide()
-        guard let app = Source.claude.appURL else { return }
+        guard let app = source.appURL else { return }
         NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration())
     }
 
@@ -243,6 +254,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 }
 
+if CommandLine.arguments.contains("--self-test") { exit(runSelfTest() ? 0 : 1) }
+
 if CommandLine.arguments.contains("--print") {
     for s in loadSessions() {
         print("\(s.status.dot) \(s.source.rawValue) | \(s.title) | \(s.folder) | \(s.branch ?? "-") | \(s.model) | \(ago(s.lastTouched)) | \(s.id)")
@@ -253,29 +266,45 @@ if CommandLine.arguments.contains("--print") {
             print("\(s.status.dot) \(s.title) | \(s.folder) | \(s.branch ?? "-") | \(s.model) | \(ago(s.lastTouched)) | \(s.id)")
         }
     }
-    if let u = loadUsage() { print("usage: 5h \(u.fiveHour?.left ?? -1)% left, week \(u.week?.left ?? -1)% left") }
+    refreshLiveUsage(maxAge: 0) {}  // asynchronous: wait for it here
+    while isFetchingUsage { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+    if let note = claudeUsageNote { print("Claude usage: unavailable, \(note)") }
+    for u in loadUsages() {
+        print("\(u.source.rawValue) usage: 5h \(u.fiveHour?.left ?? -1)% left, week \(u.week?.left ?? -1)% left, updated \(ago(u.updated.timeIntervalSince1970 * 1000)) ago")
+    }
     exit(0)
 }
 
-// Debug: render the panel to a PNG without showing it (no blur behind it).
-//   --snapshot <file.png> [--light] [--sample-usage]
+// Render the panel to a PNG without showing it (no blur behind it).
+//   --snapshot <file.png> [--light] [--sample]
+// --sample fills it with made-up sessions and usage: use it for anything that gets shared,
+// such as the README screenshots (see Scripts/update-screenshots.sh).
 if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), CommandLine.arguments.count > i + 1 {
     let args = CommandLine.arguments
     NSApplication.shared.appearance = NSAppearance(named: args.contains("--light") ? .aqua : .darkAqua)
     let store = Store()
-    store.sessions = loadSessions()
-    store.usage = loadUsage()
-    if args.contains("--sample-usage") {
-        store.usage = Usage(fiveHour: UsageWindow(left: 62, resets: Date().addingTimeInterval(6500)),
-                            week: UsageWindow(left: 18, resets: Date().addingTimeInterval(200_000)), updated: Date())
+    let sample = args.contains("--sample")
+    store.sessions = sample ? sampleSessions() : loadSessions()
+    if !sample {  // real data: fetch the live limits first, as the running app does
+        refreshLiveUsage(maxAge: 0) {}
+        while isFetchingUsage { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
     }
+    store.usages = sample ? sampleUsages() : loadUsages()
+    store.dark = !args.contains("--light")
     store.shown = true
-    let host = NSHostingView(rootView: PanelView(store: store).background(Color(nsColor: .windowBackgroundColor)))
+    let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+    let host = NSHostingView(rootView: PanelView(store: store)
+        .background(Color(nsColor: .windowBackgroundColor)).clipShape(shape))
     host.frame = NSRect(origin: .zero, size: host.fittingSize)
     let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
     window.contentView = host
     RunLoop.main.run(until: Date().addingTimeInterval(0.4))
-    guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { exit(1) }
+    // Twice the point size, so the image is sharp on Retina displays.
+    let size = host.bounds.size
+    guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width) * 2, pixelsHigh: Int(size.height) * 2,
+                                     bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                     colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { exit(1) }
+    rep.size = size
     host.cacheDisplay(in: host.bounds, to: rep)
     try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[i + 1]))
     exit(0)

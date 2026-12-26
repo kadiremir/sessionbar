@@ -4,7 +4,8 @@ import SwiftUI
 
 let panelWidth: CGFloat = 380
 let amber = Color(red: 0.96, green: 0.69, blue: 0.22)
-let clay = Color(red: 0.851, green: 0.467, blue: 0.341)  // #D97757
+/// Sessionbar's own colour (indigo, #5856D6): deliberately neither Claude's nor ChatGPT's.
+let brand = Color(red: 0.345, green: 0.337, blue: 0.839)
 
 enum Filter: String, CaseIterable {
     case all = "All", active = "Active", unread = "Unread"
@@ -19,7 +20,7 @@ enum Filter: String, CaseIterable {
 
 final class Store: ObservableObject {
     @Published var sessions: [Session] = []
-    @Published var usage: Usage?
+    @Published var usages: [Usage] = []
     @Published var filter: Filter = .all
     @Published var query = ""
     @Published var searchOpen = false
@@ -28,9 +29,14 @@ final class Store: ObservableObject {
     @Published var launchAtLogin = false
     @Published var dark = true            // the panel's current appearance
     @Published var followsSystem = true   // false once the user picked dark or light
+    @Published var enabled: [Source: Bool] = [.claude: true, .chatGPT: true]
 
     var open: (Session) -> Void = { _ in }
-    var openClaude: () -> Void = {}
+    var openApp: (Source) -> Void = { _ in }
+    var setEnabled: (Source, Bool) -> Void = { _, _ in }
+
+    /// The apps whose sessions are shown.
+    var sources: [Source] { [Source.claude, .chatGPT].filter { enabled[$0] ?? true } }
     var setLaunchAtLogin: (Bool) -> Void = { _ in }
     var setAppearance: (String?) -> Void = { _ in }  // "dark", "light", or nil for the system's
     var onHeight: (CGFloat) -> Void = { _ in }
@@ -60,7 +66,7 @@ final class Store: ObservableObject {
         let u = sessions.filter { $0.status == .unread }.count
         var parts: [String] = []
         if w > 0 { parts.append("\(w) working") }
-        if n > 0 { parts.append("\(n) waiting on you") }
+        if n > 0 { parts.append("\(n) waiting") }
         if u > 0 { parts.append("\(u) unread") }
         return parts.isEmpty ? "All quiet" : parts.joined(separator: " · ")
     }
@@ -100,7 +106,12 @@ struct PanelView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            if let usage = store.usage { UsageRow(usage: usage) }
+            if !store.usages.isEmpty {
+                VStack(spacing: 7) {
+                    ForEach(store.usages, id: \.source) { UsageRow(usage: $0) }
+                }
+                .padding(.horizontal, 16).padding(.bottom, 10)
+            }
             if store.searchOpen || !store.query.isEmpty { search }
             filters
             list
@@ -121,10 +132,10 @@ struct PanelView: View {
         HStack(spacing: 10) {
             Image(nsImage: spark).renderingMode(.template).foregroundStyle(.white)
                 .frame(width: 28, height: 28)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(clay))
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(brand))
             VStack(alignment: .leading, spacing: 1) {
                 Text("Sessions").font(.system(size: 14, weight: .semibold))
-                Text(store.summary).font(.system(size: 11)).foregroundStyle(.secondary)
+                Text(store.summary).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                     .contentTransition(.numericText())
             }
             Spacer()
@@ -141,7 +152,15 @@ struct PanelView: View {
                     get: { store.followsSystem },
                     set: { store.setAppearance($0 ? nil : (store.dark ? "dark" : "light")) }))
                 Toggle("Launch at login", isOn: Binding(get: { store.launchAtLogin }, set: { store.setLaunchAtLogin($0) }))
-                Button("Open Claude") { store.openClaude() }
+                Divider()
+                ForEach([Source.claude, .chatGPT], id: \.self) { source in
+                    Toggle("Show \(source.rawValue) sessions", isOn: Binding(
+                        get: { store.enabled[source] ?? true }, set: { store.setEnabled(source, $0) }))
+                }
+                Divider()
+                ForEach(store.sources, id: \.self) { source in
+                    Button("Open \(source.rawValue)") { store.openApp(source) }
+                }
                 Divider()
                 Button("Quit Sessionbar") { NSApp.terminate(nil) }
             } label: {
@@ -217,7 +236,8 @@ struct PanelView: View {
         return VStack(spacing: 6) {
             Image(systemName: filtered ? "magnifyingglass" : "checkmark.circle")
                 .font(.system(size: 24, weight: .light)).foregroundStyle(.tertiary)
-            Text(store.sessions.isEmpty ? "No sessions yet" : filtered ? "Nothing matches" : "All caught up")
+            Text(store.sources.isEmpty ? "Both apps are switched off in the gear menu"
+                 : store.sessions.isEmpty ? "No sessions yet" : filtered ? "Nothing matches" : "All caught up")
                 .font(.system(size: 12)).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity).padding(.vertical, 28)
@@ -229,13 +249,16 @@ struct PanelView: View {
             Kbd(text: "↵").padding(.leading, 6); Text("open")
             Kbd(text: "⌘K").padding(.leading, 6); Text("search")
             Spacer()
-            Button(action: store.openClaude) {
-                HStack(spacing: 4) {
-                    Text("Open Claude")
-                    Image(systemName: "arrow.up.right").font(.system(size: 9, weight: .semibold))
+            ForEach(store.sources, id: \.self) { source in
+                Button { store.openApp(source) } label: {
+                    HStack(spacing: 3) {
+                        Text(source.rawValue)
+                        Image(systemName: "arrow.up.right").font(.system(size: 9, weight: .semibold))
+                    }
                 }
+                .buttonStyle(.plain).help("Open \(source.rawValue)")
+                .padding(.leading, 8)
             }
-            .buttonStyle(.plain)
         }
         .font(.system(size: 11)).foregroundStyle(.secondary)
         .padding(.horizontal, 14).frame(height: 34)
@@ -251,12 +274,17 @@ struct UsageRow: View {
     let usage: Usage
 
     var body: some View {
-        HStack(spacing: 14) {
-            if let w = usage.fiveHour { meter("5h", w) }
-            if let w = usage.week { meter("Week", w) }
+        HStack(spacing: 12) {
+            if let icon = appIcon(usage.source) {
+                Image(nsImage: icon).resizable().interpolation(.high).frame(width: 16, height: 16)
+                    .help("\(usage.source.rawValue) limits")
+            }
+            Group {
+                if let w = usage.fiveHour { meter("5h", w) }
+                if let w = usage.week { meter("Week", w) }
+            }
+            .opacity(usage.isStale ? 0.55 : 1)
         }
-        .opacity(usage.isStale ? 0.55 : 1)
-        .padding(.horizontal, 16).padding(.bottom, 10)
     }
 
     func meter(_ label: String, _ w: UsageWindow) -> some View {
