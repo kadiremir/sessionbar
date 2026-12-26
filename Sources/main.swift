@@ -32,6 +32,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var panel: Panel!
     var timer: Timer?
     var monitors: [Any] = []
+    var closing = 0  // counts hides, so a late close does not shut a reopened panel
     let displayAwake = DisplayAwake()
     let popups = DonePopups()
     var known: [String: Session] = [:]    // every session seen, as last seen, for the popup
@@ -102,6 +103,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         timer = Timer(timeInterval: refreshSeconds, repeats: true) { [weak self] _ in self?.refresh() }
         RunLoop.main.add(timer!, forMode: .common)
 
+        if let i = CommandLine.arguments.firstIndex(of: "--verify-panel") {  // see verifyPanel
+            let path = CommandLine.arguments.count > i + 1 ? CommandLine.arguments[i + 1] : nil
+            // From a timer, not the main queue: the checks wait on work that arrives on that queue.
+            Timer.scheduledTimer(withTimeInterval: 1, repeats: false) { _ in self.verifyPanel(snapshot: path) }
+        }
         if CommandLine.arguments.contains("--open") {  // debug: open the panel right away
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.show() }
         }
@@ -184,6 +190,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let screen = bw.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
         top = bw.frame.minY - 5
         left = min(max(bw.frame.midX - panelWidth / 2, screen.minX + 8), screen.maxX - panelWidth - 8)
+        closing += 1  // cancels a close still pending from a hide just before
         store.shown = false
         resize(to: height)
         panel.alphaValue = 0
@@ -198,10 +205,16 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func hide() {
-        guard panel.isVisible else { return }
+        guard panel.isVisible, panel.alphaValue > 0 || monitors.count > 0 else { return }
         monitors.forEach(NSEvent.removeMonitor)
         monitors = []
-        NSAnimationContext.runAnimationGroup({ $0.duration = 0.1; panel.animator().alphaValue = 0 }) {
+        NSAnimationContext.runAnimationGroup { $0.duration = 0.1; panel.animator().alphaValue = 0 }
+        // Taken off screen on a timer, not in the animation's completion: a faded-out panel
+        // that is still "open" would swallow the next click on the menu bar icon.
+        closing += 1
+        let mine = closing
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+            guard mine == self.closing else { return }  // reopened meanwhile
             self.panel.orderOut(nil)
             self.store.shown = false
             self.store.query = ""
@@ -259,6 +272,85 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return nil
         }
         return e
+    }
+
+    // MARK: Checking the real panel
+
+    /// `--verify-panel [file.png]`: opens the real panel as a click on the menu bar icon
+    /// does, checks what it shows against fresh reads, drives the keyboard and the two
+    /// switches, optionally saves a picture of the panel's own content, closes it and
+    /// exits non-zero if a check failed. Run by Scripts/test.sh.
+    func verifyPanel(snapshot: String?) {
+        var failed = 0
+        func check(_ name: String, _ ok: Bool) {
+            print((ok ? "ok    " : "FAIL  ") + name)
+            if !ok { failed += 1 }
+        }
+        func wait(_ seconds: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+        func press(_ code: UInt16, _ chars: String = "") -> Bool {
+            guard let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                           windowNumber: panel.windowNumber, context: nil, characters: chars,
+                                           charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)
+            else { return false }
+            return key(e) == nil  // nil: the panel handled the key
+        }
+
+        toggle()
+        wait(0.6)
+        check("Clicking the menu bar icon opens the panel", panel.isVisible && panel.alphaValue > 0.9)
+        if let screen = item.button?.window?.screen {
+            check("The panel is inside the screen, below the menu bar",
+                  screen.frame.contains(panel.frame) && panel.frame.maxY <= screen.visibleFrame.maxY + 1)
+        }
+        let deadline = Date().addingTimeInterval(40)
+        while isFetchingUsage && Date() < deadline { wait(0.1) }
+        wait(0.5)
+        check("Opening the panel fetched fresh limits", !isFetchingUsage)
+        check("The panel's height follows its content", panel.frame.height > 120 && abs(panel.frame.height - height) < 1)
+        check("The panel lists what a fresh read of both apps gives",
+              store.sessions.map(\.id) == loadSessions().map(\.id))
+        check("The panel's limit rows are the live figures", store.usages == loadUsages())
+        for source in store.sources {
+            guard let u = store.usages.first(where: { $0.source == source }) else {
+                print("panel \(source.rawValue) usage: no row")
+                continue
+            }
+            if let problem = u.problem { check("\(source.rawValue) limits are shown (row says: \(problem))", false) }
+            else {
+                check("\(source.rawValue) limits are seconds old", Date().timeIntervalSince(u.updated) < 60)
+                print("panel \(source.rawValue) usage: 5h \(u.fiveHour?.left ?? -1)% left, week \(u.week?.left ?? -1)% left")
+            }
+        }
+
+        // Keyboard, as typed into the open panel.
+        if let first = store.visible.first {
+            check("Arrow down selects the first session", press(125) && store.selection == first.id)
+        }
+        check("Typing searches", press(6, "z") && press(6, "z") && press(6, "z") && store.query == "zzz")
+        check("Escape clears the search first", press(53) && store.query.isEmpty && panel.isVisible)
+
+        // The two switches, restored afterwards.
+        let before = (store.awakeAll, store.notifyAll)
+        let anyWorking = store.sessions.contains { $0.status == .working }
+        store.setWatch(true, true)
+        check("Awake holds the display exactly while a session is working", displayAwake.isHeld == anyWorking)
+        store.setWatch(false, false)
+        check("Switching Awake off lets the display go", !displayAwake.isHeld)
+        store.setWatch(before.0, before.1)
+        check("The switches are back as they were", store.awakeAll == before.0 && store.notifyAll == before.1)
+
+        if let snapshot, let view = panel.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+            view.cacheDisplay(in: view.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: snapshot))
+        }
+
+        let handled = press(53)
+        let closing = Date().addingTimeInterval(3)
+        while panel.isVisible && Date() < closing { wait(0.1) }
+        check("Escape closes the panel", handled && !panel.isVisible)
+        if panel.isVisible { print("      handled=\(handled) alpha=\(panel.alphaValue) monitors=\(monitors.count)") }
+        print(failed == 0 ? "Panel checks passed" : "\(failed) panel check(s) failed")
+        exit(failed == 0 ? 0 : 1)
     }
 
     // MARK: Actions

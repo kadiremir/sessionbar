@@ -28,5 +28,8 @@ for app in Claude ChatGPT; do
     if [ "$ok" = 1 ]; then echo "ok    $app: two live reads agree ($b)"; else echo "FAIL  $app: reads differ ($a vs $b)"; fail=1; fi
 done
 [ "$fail" = 0 ] || exit 1
+# The real panel: open it, check what it shows, drive the keyboard and switches, close it.
+"$BIN" --verify-panel
+
 afplay /System/Library/Sounds/Glass.aiff 2>/dev/null || true
 echo "All checks passed"
