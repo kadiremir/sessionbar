@@ -7,18 +7,20 @@ The Claude app's sidebar groups sessions by project folder, which makes it hard 
 the chat you started a few minutes ago. This puts your **10 most recent sessions, across
 all folders**, one click away in the menu bar, with their status.
 
-```
-[✳] 🟢1 🟡1 🔵2                ← orange badge + counts: working, needs you, done but unread
-─────────────────────────────────────────────
-🟢  Fix flaky test            my-repo · now   ⌘1
-🔵  Review MR findings        infracode · 5m  ⌘2
-⚪️  GIF upload to device      tab5 · 17h      ⌘3
-…
-```
+Click the menu bar icon to open a panel:
 
-- Click a row (or press its number) to jump to that session in the Claude app.
-- Status: 🟢 working · 🟡 needs you · 🔵 done, unread · ⚪️ idle
-- Refreshes every 5 seconds and whenever you open the menu.
+- **Waiting on you** — sessions that stopped on a question sit on top as a card, with the
+  question and an *Answer* button.
+- **Working** and **Recent** — each row shows the project tile, title, folder, git branch
+  and model. A spinning ring means working, a blue badge means finished but not opened yet.
+- **Filters** — *All*, *Active* (working or waiting on you) and *Unread*.
+- **Keyboard** — `↑` `↓` and `↵`, `⌘1`–`⌘9` to jump, or just type to search. `esc` closes.
+- **Hover a row** to show its folder in Finder or copy its link.
+- **Menu bar dot** — amber when a session waits on you, pulsing green while one is
+  working, blue for unread.
+
+It refreshes every 5 seconds and whenever you open it. Launch at login and Quit are under
+the gear button.
 
 ## Install
 
@@ -29,7 +31,19 @@ Requires macOS 13+ and the Xcode command-line tools (`xcode-select --install`).
 ```
 
 This builds the app, copies it to `~/Applications/Claude Menubar.app` and launches it.
-To start it at login: System Settings → General → Login Items → add *Claude Menubar*.
+
+### Usage limits (optional)
+
+The panel can show how much of your 5-hour and weekly limits is left. Claude Code only
+hands those figures to a status line script, so point it at the one in this repo by adding
+this to `~/.claude/settings.json` (use the real path):
+
+```json
+"statusLine": { "type": "command", "command": "/path/to/claude-macos-menubar/Scripts/statusline-usage.sh" }
+```
+
+The figures update while a Claude Code session is running and are dimmed when older than
+15 minutes. Without the script the row is simply hidden.
 
 ## How it works
 
@@ -41,13 +55,14 @@ Both are internal details of the Claude app, not a public API, so an app update 
 break this tool. Status is inferred from timestamps in those records, so it is
 approximate: a session waiting on a permission prompt may show as working.
 
-Debug: print what the menu would show.
+Debug: print the session list, or render the panel to a PNG without showing it.
 
 ```sh
 "build/Claude Menubar.app/Contents/MacOS/claude-macos-menubar" --print
+"build/Claude Menubar.app/Contents/MacOS/claude-macos-menubar" --snapshot panel.png --sample-usage
 ```
 
 ## Ideas
 
-Notifications when a session finishes or needs you · search · pinned sessions ·
-new session in a chosen folder · usage and cost · global hotkey.
+Notifications when a session finishes or needs you · pinned sessions ·
+new session in a chosen folder · global hotkey.

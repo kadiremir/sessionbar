@@ -1,240 +1,263 @@
-// claude-macos-menubar — a menu-bar list of your most recently used Claude Code sessions.
-// Reads the Claude desktop app's session records (read-only) and opens a session
-// with its claude:// deep link when you click it.
+// claude-macos-menubar — your most recently used Claude Code sessions, one click away
+// in the menu bar. Reads the Claude desktop app's session records (read-only) and opens
+// a session with its claude:// deep link when you pick it.
 import AppKit
+import ServiceManagement
+import SwiftUI
 
-let maxItems = 10
 let refreshSeconds = 5.0
-let sessionsRoot = FileManager.default.homeDirectoryForCurrentUser
-    .appendingPathComponent("Library/Application Support/Claude/claude-code-sessions")
+let cornerRadius: CGFloat = 18
 
-enum Status: String {
-    case working = "Working", needsYou = "Needs you", unread = "Done, unread", idle = "Idle"
-    var dot: String {
-        switch self {
-        case .working: return "🟢"
-        case .needsYou: return "🟡"
-        case .unread: return "🔵"
-        case .idle: return "⚪️"
-        }
-    }
+final class Panel: NSPanel {
+    override var canBecomeKey: Bool { true }
 }
 
-struct Session {
-    let id: String
-    let title: String
-    let folder: String
-    let lastTouched: Double  // ms: last time you typed in it or opened it
-    let status: Status
-}
-
-func num(_ v: Any?) -> Double { (v as? NSNumber)?.doubleValue ?? 0 }
-
-func loadSessions() -> [Session] {
-    let fm = FileManager.default
-    guard let e = fm.enumerator(at: sessionsRoot, includingPropertiesForKeys: nil) else { return [] }
-    var out: [Session] = []
-    for case let url as URL in e {
-        let name = url.lastPathComponent
-        guard name.hasPrefix("local_"), name.hasSuffix(".json"),
-              let data = try? Data(contentsOf: url),
-              let d = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let id = d["sessionId"] as? String
-        else { continue }
-        if (d["isArchived"] as? Bool) == true { continue }
-
-        let userAt = num(d["latestUserFrameAt"])
-        let turnEdge = num(d["lastTurnEdgeAt"])
-        let focused = num(d["lastFocusedAt"])
-        let wrap = d["turnWrapUp"] as? [String: Any]
-        let needsUser = (wrap?["needsUser"] as? Bool) == true
-            || (d["interruptedAwaitingPerson"] != nil && !(d["interruptedAwaitingPerson"] is NSNull))
-
-        let status: Status
-        let activity = num(d["lastActivityAt"])
-        // Working: you wrote after the last turn ended, or activity kept coming after it
-        // (a turn that paused on a question card and then went on).
-        if userAt > turnEdge || activity > turnEdge + 2_000 { status = .working }
-        else if needsUser && turnEdge > focused { status = .needsYou }
-        else if turnEdge > focused + 30_000 { status = .unread } // finished after you last looked
-        else { status = .idle }
-
-        let cwd = (d["cwd"] as? String) ?? ""
-        var folder = (cwd as NSString).lastPathComponent
-        if cwd.contains("/scratch-workspaces/") { folder = "No folder" }
-        let title = (d["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled"
-        out.append(Session(id: id, title: title, folder: folder,
-                           lastTouched: max(userAt, focused, num(d["createdAt"])), status: status))
-    }
-    return Array(out.sorted { $0.lastTouched > $1.lastTouched }.prefix(maxItems))
-}
-
-func ago(_ ms: Double) -> String {
-    let s = Int(Date().timeIntervalSince1970 - ms / 1000)
-    if s < 60 { return "now" }
-    if s < 3600 { return "\(s / 60)m" }
-    if s < 86400 { return "\(s / 3600)h" }
-    return "\(s / 86400)d"
-}
-
-/// Menu-bar badge: an orange rounded square with a white ✳ (drawn here, not a logo file).
-let badge: NSImage = {
-    let size = NSSize(width: 18, height: 18)
-    let img = NSImage(size: size, flipped: false) { rect in
-        NSColor(srgbRed: 0.851, green: 0.467, blue: 0.341, alpha: 1).setFill()  // #D97757
-        NSBezierPath(roundedRect: rect.insetBy(dx: 1, dy: 1), xRadius: 4.5, yRadius: 4.5).fill()
-        let glyph = NSAttributedString(string: "✳", attributes: [
-            .font: NSFont.systemFont(ofSize: 12, weight: .bold),
-            .foregroundColor: NSColor.white,
-        ])
-        let g = glyph.size()
-        glyph.draw(at: NSPoint(x: (rect.width - g.width) / 2, y: (rect.height - g.height) / 2))
+/// A stretchable rounded-rectangle mask, so the blurred backdrop gets round corners.
+func roundedMask(_ r: CGFloat) -> NSImage {
+    let side = r * 2 + 1
+    let img = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+        NSColor.black.setFill()
+        NSBezierPath(roundedRect: rect, xRadius: r, yRadius: r).fill()
         return true
     }
-    img.isTemplate = false
-    return img
-}()
-
-/// A round status dot drawn as an image, so it can be faded for blinking (emoji can't).
-func dotImage(_ status: Status, faded: Bool = false) -> NSImage {
-    let img = NSImage(size: NSSize(width: 10, height: 10), flipped: false) { rect in
-        let path = NSBezierPath(ovalIn: rect.insetBy(dx: 1, dy: 1))
-        let color: NSColor
-        switch status {
-        case .working: color = .systemGreen
-        case .needsYou: color = .systemYellow
-        case .unread: color = .systemBlue
-        case .idle: color = .clear
-        }
-        color.withAlphaComponent(faded ? 0.2 : 1).setFill()
-        path.fill()
-        if status == .idle {
-            NSColor.secondaryLabelColor.setStroke()
-            path.lineWidth = 1
-            path.stroke()
-        }
-        return true
-    }
+    img.capInsets = NSEdgeInsets(top: r, left: r, bottom: r, right: r)
+    img.resizingMode = .stretch
     return img
 }
 
-func dot(_ status: Status, faded: Bool = false, font: NSFont) -> NSAttributedString {
-    let a = NSTextAttachment()
-    a.image = dotImage(status, faded: faded)
-    a.bounds = NSRect(x: 0, y: (font.capHeight - 10) / 2, width: 10, height: 10)
-    return NSAttributedString(attachment: a)
-}
-
-final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    let menu = NSMenu()
+final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    let store = Store()
+    let badge = NSView(frame: NSRect(x: 0, y: 0, width: 7, height: 7))
+    var panel: Panel!
     var timer: Timer?
-    var blinkTimer: Timer?
-    var blinkOn = true
-    var sessions: [Session] = []
-    var rows: [(NSMenuItem, Session)] = []
+    var monitors: [Any] = []
+    var top: CGFloat = 0     // screen y of the panel's top edge
+    var left: CGFloat = 0
+    var height: CGFloat = 420
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        menu.delegate = self
-        item.menu = menu
-        item.button?.image = badge
-        item.button?.imagePosition = .imageLeading
+        if let b = item.button {
+            b.image = spark
+            b.target = self
+            b.action = #selector(toggle)
+            b.sendAction(on: [.leftMouseDown])
+            badge.wantsLayer = true
+            badge.layer?.cornerRadius = 3.5
+            badge.isHidden = true
+            b.addSubview(badge)
+        }
+
+        let blur = NSVisualEffectView()
+        blur.material = .popover
+        blur.blendingMode = .behindWindow
+        blur.state = .active
+        blur.maskImage = roundedMask(cornerRadius)
+        let host = NSHostingView(rootView: PanelView(store: store))
+        host.sizingOptions = []
+        host.frame = blur.bounds
+        host.autoresizingMask = [.width, .height]
+        blur.addSubview(host)
+
+        panel = Panel(contentRect: NSRect(x: 0, y: 0, width: panelWidth, height: height),
+                      styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.contentView = blur
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.level = .popUpMenu
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        panel.delegate = self
+
+        store.open = { [weak self] s in self?.open(s) }
+        store.openClaude = { [weak self] in self?.openClaude() }
+        store.setLaunchAtLogin = { [weak self] on in self?.setLaunchAtLogin(on) }
+        store.onHeight = { [weak self] h in
+            DispatchQueue.main.async { self?.resize(to: h) }
+        }
+
         refresh()
-        timer = Timer.scheduledTimer(withTimeInterval: refreshSeconds, repeats: true) { [weak self] _ in
-            self?.refresh()
+        timer = Timer(timeInterval: refreshSeconds, repeats: true) { [weak self] _ in self?.refresh() }
+        RunLoop.main.add(timer!, forMode: .common)
+
+        if CommandLine.arguments.contains("--open") {  // debug: open the panel right away
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.show() }
         }
-        // Blink the green "working" dot; .common keeps it going while the menu is open.
-        let blink = Timer(timeInterval: 0.6, repeats: true) { [weak self] _ in self?.blink() }
-        RunLoop.main.add(blink, forMode: .common)
-        blinkTimer = blink
-    }
-
-    func menuWillOpen(_ m: NSMenu) { refresh() }
-
-    var anyWorking: Bool { sessions.contains { $0.status == .working } }
-
-    func blink() {
-        guard anyWorking else {
-            if !blinkOn { blinkOn = true; drawTitle() }
-            return
-        }
-        blinkOn.toggle()
-        drawTitle()
-        for (mi, s) in rows where s.status == .working { mi.attributedTitle = rowTitle(s) }
-    }
-
-    func drawTitle() {
-        let font = NSFont.menuBarFont(ofSize: 0)
-        let t = NSMutableAttributedString()
-        for status in [Status.working, .needsYou, .unread] {
-            let n = sessions.filter { $0.status == status }.count
-            guard n > 0 else { continue }
-            t.append(NSAttributedString(string: " ", attributes: [.font: font]))
-            t.append(dot(status, faded: status == .working && !blinkOn, font: font))
-            t.append(NSAttributedString(string: "\u{2009}\(n)", attributes: [.font: font]))
-        }
-        item.button?.attributedTitle = t
-    }
-
-    func rowTitle(_ s: Session) -> NSAttributedString {
-        let font = NSFont.menuFont(ofSize: 0)
-        let t = NSMutableAttributedString(attributedString:
-            dot(s.status, faded: s.status == .working && !blinkOn, font: font))
-        t.append(NSAttributedString(string: "  \(s.title)", attributes: [.font: font]))
-        t.append(NSAttributedString(
-            string: "   \(s.folder) · \(ago(s.lastTouched))",
-            attributes: [.font: NSFont.menuFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]))
-        return t
     }
 
     func refresh() {
-        sessions = loadSessions()
-        drawTitle()
-
-        menu.removeAllItems()
-        rows = []
-        let header = NSMenuItem(title: "Recent Claude sessions", action: nil, keyEquivalent: "")
-        header.isEnabled = false
-        menu.addItem(header)
-        if sessions.isEmpty {
-            let none = NSMenuItem(title: "No sessions found", action: nil, keyEquivalent: "")
-            none.isEnabled = false
-            menu.addItem(none)
-        }
-        for (i, s) in sessions.enumerated() {
-            let key = i < 9 ? String(i + 1) : (i == 9 ? "0" : "")
-            let mi = NSMenuItem(title: "", action: #selector(open(_:)), keyEquivalent: key)
-            mi.target = self
-            mi.representedObject = s.id
-            mi.toolTip = "\(s.status.rawValue) · \(s.folder)"
-            mi.attributedTitle = rowTitle(s)
-            menu.addItem(mi)
-            rows.append((mi, s))
-        }
-        menu.addItem(.separator())
-        let legendFont = NSFont.menuFont(ofSize: 11)
-        let legend = NSMutableAttributedString()
-        for status in [Status.working, .needsYou, .unread, .idle] {
-            legend.append(dot(status, font: legendFont))
-            legend.append(NSAttributedString(string: " \(status.rawValue.lowercased())   ",
-                attributes: [.font: legendFont, .foregroundColor: NSColor.secondaryLabelColor]))
-        }
-        let legendItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-        legendItem.attributedTitle = legend
-        legendItem.isEnabled = false
-        menu.addItem(legendItem)
-        menu.addItem(NSMenuItem(title: "Quit Claude Menubar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        store.sessions = loadSessions()
+        store.usage = loadUsage()
+        updateBadge()
     }
 
-    @objc func open(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String,
-              let url = URL(string: "claude://claude.ai/epitaxy/\(id)") else { return }
-        NSWorkspace.shared.open(url)
+    /// One small dot on the icon: amber if a session waits on you, else pulsing green while
+    /// one is working, else blue for unread.
+    func updateBadge() {
+        guard let b = item.button, let layer = badge.layer else { return }
+        let has = { (st: Status) in self.store.sessions.contains { $0.status == st } }
+        let color: NSColor? = has(.needsYou) ? NSColor(srgbRed: 0.96, green: 0.69, blue: 0.22, alpha: 1)
+            : has(.working) ? .systemGreen : has(.unread) ? .systemBlue : nil
+        badge.isHidden = color == nil
+        layer.backgroundColor = color?.cgColor
+        badge.frame.origin = NSPoint(x: b.bounds.midX + 4.5,
+                                     y: b.isFlipped ? b.bounds.midY - 9.5 : b.bounds.midY + 2.5)
+        let pulsing = has(.working) && !has(.needsYou)
+        if pulsing && layer.animation(forKey: "pulse") == nil {
+            let a = CABasicAnimation(keyPath: "opacity")
+            a.fromValue = 1.0
+            a.toValue = 0.25
+            a.duration = 0.9
+            a.autoreverses = true
+            a.repeatCount = .infinity
+            a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            layer.add(a, forKey: "pulse")
+        } else if !pulsing {
+            layer.removeAnimation(forKey: "pulse")
+        }
+    }
+
+    // MARK: Showing and hiding
+
+    @objc func toggle() { panel.isVisible ? hide() : show() }
+
+    func show() {
+        refresh()
+        store.launchAtLogin = SMAppService.mainApp.status == .enabled
+        guard let bw = item.button?.window else { return }
+        let screen = bw.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
+        top = bw.frame.minY - 5
+        left = min(max(bw.frame.midX - panelWidth / 2, screen.minX + 8), screen.maxX - panelWidth - 8)
+        store.shown = false
+        resize(to: height)
+        panel.alphaValue = 0
+        panel.makeKeyAndOrderFront(nil)
+        NSAnimationContext.runAnimationGroup { $0.duration = 0.14; panel.animator().alphaValue = 1 }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { self.store.shown = true }
+
+        monitors = [
+            NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in self?.hide() },
+            NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in self?.key(e) ?? e },
+        ].compactMap { $0 }
+    }
+
+    func hide() {
+        guard panel.isVisible else { return }
+        monitors.forEach(NSEvent.removeMonitor)
+        monitors = []
+        NSAnimationContext.runAnimationGroup({ $0.duration = 0.1; panel.animator().alphaValue = 0 }) {
+            self.panel.orderOut(nil)
+            self.store.shown = false
+            self.store.query = ""
+            self.store.searchOpen = false
+            self.store.selection = nil
+        }
+    }
+
+    func windowDidResignKey(_ n: Notification) { hide() }
+
+    func resize(to h: CGFloat) {
+        guard h > 0 else { return }
+        height = h
+        let frame = NSRect(x: left, y: top - h, width: panelWidth, height: h)
+        if panel.frame != frame {
+            panel.setFrame(frame, display: true)
+            panel.invalidateShadow()
+        }
+    }
+
+    // MARK: Keyboard
+
+    func key(_ e: NSEvent) -> NSEvent? {
+        let v = store.visible
+        switch e.keyCode {
+        case 53:  // esc: leave search first, then close
+            if store.searchOpen || !store.query.isEmpty { store.query = ""; store.searchOpen = false } else { hide() }
+            return nil
+        case 125: store.move(1); return nil
+        case 126: store.move(-1); return nil
+        case 36, 76:
+            if let s = v.first(where: { $0.id == store.selection }) ?? v.first { open(s) }
+            return nil
+        case 51:
+            if !store.query.isEmpty { store.query.removeLast() }
+            return nil
+        default: break
+        }
+        guard let ch = e.charactersIgnoringModifiers, ch.count == 1 else { return e }
+        if e.modifierFlags.contains(.command) {
+            if let n = Int(ch), n >= 1, n <= v.count { open(v[n - 1]); return nil }
+            if ch == "k" || ch == "f" {
+                store.searchOpen.toggle()
+                if !store.searchOpen { store.query = "" }
+                return nil
+            }
+            if ch == "q" { NSApp.terminate(nil); return nil }
+            return e
+        }
+        // Anything printable goes into the search.
+        if e.modifierFlags.intersection([.control, .option]).isEmpty,
+           let u = ch.unicodeScalars.first, u.value >= 32, u.value != 127, u.value < 0xF700 {
+            store.query += e.characters ?? ch
+            store.selection = nil
+            return nil
+        }
+        return e
+    }
+
+    // MARK: Actions
+
+    func open(_ s: Session) {
+        hide()
+        if let url = URL(string: "claude://claude.ai/epitaxy/\(s.id)") { NSWorkspace.shared.open(url) }
+    }
+
+    func openClaude() {
+        hide()
+        guard let scheme = URL(string: "claude://"),
+              let app = NSWorkspace.shared.urlForApplication(toOpen: scheme) else { return }
+        NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration())
+    }
+
+    func setLaunchAtLogin(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            NSLog("Launch at login: \(error.localizedDescription)")
+        }
+        store.launchAtLogin = SMAppService.mainApp.status == .enabled
     }
 }
 
 if CommandLine.arguments.contains("--print") {
-    for s in loadSessions() { print("\(s.status.dot) \(s.title) | \(s.folder) | \(ago(s.lastTouched)) | \(s.id)") }
+    for s in loadSessions() {
+        print("\(s.status.dot) \(s.title) | \(s.folder) | \(s.branch ?? "-") | \(s.model) | \(ago(s.lastTouched)) | \(s.id)")
+    }
+    if let u = loadUsage() { print("usage: 5h \(u.fiveHour?.left ?? -1)% left, week \(u.week?.left ?? -1)% left") }
+    exit(0)
+}
+
+// Debug: render the panel to a PNG without showing it (no blur behind it).
+//   --snapshot <file.png> [--light] [--sample-usage]
+if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), CommandLine.arguments.count > i + 1 {
+    let args = CommandLine.arguments
+    NSApplication.shared.appearance = NSAppearance(named: args.contains("--light") ? .aqua : .darkAqua)
+    let store = Store()
+    store.sessions = loadSessions()
+    store.usage = loadUsage()
+    if args.contains("--sample-usage") {
+        store.usage = Usage(fiveHour: UsageWindow(left: 62, resets: Date().addingTimeInterval(6500)),
+                            week: UsageWindow(left: 18, resets: Date().addingTimeInterval(200_000)), updated: Date())
+    }
+    store.shown = true
+    let host = NSHostingView(rootView: PanelView(store: store).background(Color(nsColor: .windowBackgroundColor)))
+    host.frame = NSRect(origin: .zero, size: host.fittingSize)
+    let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    window.contentView = host
+    RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+    guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { exit(1) }
+    host.cacheDisplay(in: host.bounds, to: rep)
+    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[i + 1]))
     exit(0)
 }
 
