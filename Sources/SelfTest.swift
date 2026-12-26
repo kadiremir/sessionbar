@@ -110,6 +110,34 @@ func runSelfTest() -> Bool {
         sqlite3_exec(db, statements, nil, nil, nil)
         sqlite3_close(db)
     }
+    // The bell, end to end on thread records shaped like the Claude app's: a turn that is
+    // seen working and then ends, and a turn so short it is only ever seen finished.
+    let bellRoot = tmp.appendingPathComponent("bell")
+    try? fm.createDirectory(at: bellRoot, withIntermediateDirectories: true)
+    func thread(_ id: String, user: Double, edge: Double) {
+        let d: [String: Any] = ["sessionId": id, "title": id, "cwd": "/tmp/x", "isArchived": false, "createdAt": user,
+                                "latestUserFrameAt": user, "lastTurnEdgeAt": edge, "lastActivityAt": max(user, edge)]
+        try? JSONSerialization.data(withJSONObject: d).write(to: bellRoot.appendingPathComponent("local_\(id).json"))
+    }
+    func seen() -> [Watched] {
+        loadClaudeSessions(root: bellRoot).map { Watched(id: $0.id, working: $0.status == .working, turnEnded: $0.turnEnded) }
+    }
+    thread("long", user: 10_000, edge: 9_984)          // turn started: the edge is just before the message
+    var bell = watchOutcome(seen(), state: WatchState(since: 9_000), now: 12_000, awake: true, notify: true)
+    check("A thread whose turn has started shows as working and is not announced",
+          bell.state.working == ["long"] && bell.finished.isEmpty && bell.holdDisplay)
+    thread("long", user: 10_000, edge: 40_000)         // turn ended
+    thread("quick", user: 13_000, edge: 16_000)        // a 3-second turn, never seen working
+    bell = watchOutcome(seen(), state: bell.state, now: 42_000, awake: true, notify: true)
+    check("When it ends it is announced, and so is a 3-second turn never seen working",
+          bell.finished == ["long", "quick"] && !bell.holdDisplay)
+    bell = watchOutcome(seen(), state: bell.state, now: 47_000, awake: true, notify: true)
+    check("Neither is announced a second time", bell.finished.isEmpty)
+    thread("long", user: 50_000, edge: 49_990)         // the next message: working again
+    bell = watchOutcome(seen(), state: bell.state, now: 52_000, awake: true, notify: true)
+    check("A new message starts it working again without an announcement",
+          bell.finished.isEmpty && bell.state.working == ["long"])
+
     let state = tmp.appendingPathComponent("state_1.sqlite").path
     sql(state, """
         CREATE TABLE threads (id TEXT, name TEXT, title TEXT, first_user_message TEXT, cwd TEXT, recency_at_ms INTEGER,
@@ -138,15 +166,32 @@ func runSelfTest() -> Bool {
     sql(catalog, "DELETE FROM local_thread_catalog WHERE thread_id = 'c2'; UPDATE local_thread_catalog SET missing_candidate = 1 WHERE thread_id = 'c3'")
     check("ChatGPT chats: deleted and missing chats disappear", loadChats(database: catalog).map(\.title) == ["keep"])
 
-    // The header's cup and bell.
-    let all = watchOutcome(working: ["a"], previous: ["a", "b"], awake: true, notify: true)
-    check("Bell: a session that just stopped is announced, once", all.finished == ["b"])
-    check("Bell: nothing is announced while everything still works",
-          watchOutcome(working: ["a"], previous: ["a"], awake: true, notify: true).finished.isEmpty)
-    check("Cup: the display is held while anything works", all.holdDisplay)
-    check("Cup: nothing working, nothing held", !watchOutcome(working: [], previous: ["a"], awake: true, notify: false).holdDisplay)
-    check("Switches off: nothing announced, nothing held",
-          { let o = watchOutcome(working: ["a"], previous: ["a", "b"], awake: false, notify: false); return o.finished.isEmpty && !o.holdDisplay }())
+    // The cup and the bell.
+    func w(_ id: String, _ working: Bool, _ ended: Double = 0) -> Watched { Watched(id: id, working: working, turnEnded: ended) }
+    var st = WatchState(since: 1000)
+    var o = watchOutcome([w("a", true, 500), w("b", false, 900)], state: st, now: 5000, awake: true, notify: true)
+    check("Bell: turns that ended before Sessionbar started are not announced", o.finished.isEmpty)
+    check("Cup: the display is held while anything works", o.holdDisplay)
+    st = o.state
+    o = watchOutcome([w("a", false, 2000), w("b", false, 900)], state: st, now: 5000, awake: true, notify: true)
+    check("Bell: a session that just stopped is announced", o.finished == ["a"])
+    check("Cup: nothing working, nothing held", !o.holdDisplay)
+    st = o.state
+    o = watchOutcome([w("a", false, 2000), w("b", false, 900)], state: st, now: 5000, awake: true, notify: true)
+    check("Bell: it is announced once only", o.finished.isEmpty)
+    o = watchOutcome([w("a", false, 2000), w("n", false, 6000)], state: o.state, now: 7000, awake: false, notify: true)
+    check("Bell: a short turn never seen working is still announced", o.finished == ["n"])
+    check("Bell: an old thread that only now enters the list is not announced",
+          watchOutcome([w("old", false, 100)], state: o.state, now: 8000, awake: false, notify: true).finished.isEmpty)
+    o = watchOutcome([w("a", true, 0), w("n", false, 3000)], state: o.state, now: 5000, awake: false, notify: true)
+    check("Bell: starting to work announces nothing", o.finished.isEmpty)
+    o = watchOutcome([w("a", false, 9000)], state: o.state, now: 9500, awake: false, notify: false)
+    check("Bell off: nothing is announced", o.finished.isEmpty)
+    var plain = watchOutcome([w("c", true)], state: WatchState(since: 1000), now: 5000, awake: false, notify: true)
+    plain = watchOutcome([w("c", false)], state: plain.state, now: 5000, awake: false, notify: true)
+    check("Bell: without an end-of-turn time, working then stopped is announced", plain.finished == ["c"])
+    check("Bell: without an end-of-turn time, never seen working is not",
+          watchOutcome([w("d", false)], state: plain.state, now: 5000, awake: false, notify: true).finished.isEmpty)
 
     // The "finished" popup must land entirely on a screen, at its full size.
     if let sample = sampleSessions().first(where: { $0.status == .working }), !NSScreen.screens.isEmpty {

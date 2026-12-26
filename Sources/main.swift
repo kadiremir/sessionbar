@@ -4,6 +4,7 @@
 import AppKit
 import ServiceManagement
 import SwiftUI
+import os
 
 let refreshSeconds = 5.0
 let cornerRadius: CGFloat = 18
@@ -40,7 +41,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let displayAwake = DisplayAwake()
     let popups = DonePopups()
     var known: [String: Session] = [:]    // every session seen, as last seen, for the popup
-    var previousWorking: Set<String> = []
+    var watchState = WatchState(since: Date().timeIntervalSince1970 * 1000)
     var top: CGFloat = 0     // screen y of the panel's top edge
     var left: CGFloat = 0
     var height: CGFloat = 420
@@ -145,9 +146,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// and announces sessions that have just stopped.
     func watch() {
         for s in store.sessions { known[s.id] = s }
-        let working = Set(store.sessions.filter { $0.status == .working }.map(\.id))
-        let out = watchOutcome(working: working, previous: previousWorking, awake: store.awakeAll, notify: store.notifyAll)
-        previousWorking = working
+        let seen = store.sessions.map { Watched(id: $0.id, working: $0.status == .working, turnEnded: $0.turnEnded) }
+        let out = watchOutcome(seen, state: watchState, now: Date().timeIntervalSince1970 * 1000, awake: store.awakeAll, notify: store.notifyAll)
+        if out.state.working != watchState.working || !out.finished.isEmpty {
+            watchLog.notice("Working \(self.watchState.working.count) -> \(out.state.working.count), announcing \(out.finished.count), bell \(self.store.notifyAll), cup \(self.store.awakeAll)")
+        }
+        watchState = out.state
         displayAwake.set(out.holdDisplay)
         for id in out.finished {
             guard let s = known[id] else { continue }

@@ -5,14 +5,39 @@ import IOKit.pwr_mgt
 import SwiftUI
 import os
 
-private let watchLog = Logger(subsystem: "local.sessionbar", category: "watch")
+let watchLog = Logger(subsystem: "local.sessionbar", category: "watch")
 
-/// What to do after a refresh. `working` are the sessions working now, `previous` those
-/// working at the refresh before. With the bell on, the sessions that have just stopped
-/// are announced; with the cup on, the display is held while anything is working.
-func watchOutcome(working: Set<String>, previous: Set<String>, awake: Bool, notify: Bool)
-    -> (finished: [String], holdDisplay: Bool) {
-    (notify ? previous.subtracting(working).sorted() : [], awake && !working.isEmpty)
+/// What the bell and the cup need to know about one session.
+struct Watched: Equatable {
+    let id: String
+    let working: Bool
+    let turnEnded: Double  // ms, 0 when the app does not record it
+}
+
+/// Remembers what was seen at the last refresh, to tell which sessions have just stopped.
+struct WatchState: Equatable {
+    var working: Set<String> = []
+    var turnEnded: [String: Double] = [:]
+    var since: Double  // ms, the last refresh: turns that ended before it are old news
+}
+
+/// What to do after a refresh. A session is announced when it has stopped since the last
+/// refresh: either its recorded end-of-turn time moved on (this catches turns shorter than
+/// the refresh interval, which are never seen working), or, where no such time is
+/// recorded, it was working last time and is not now. With the cup on, the display is held
+/// while anything is working.
+func watchOutcome(_ sessions: [Watched], state: WatchState, now: Double, awake: Bool, notify: Bool)
+    -> (finished: [String], holdDisplay: Bool, state: WatchState) {
+    var next = WatchState(working: Set(sessions.filter(\.working).map(\.id)), turnEnded: [:], since: now)
+    var finished: [String] = []
+    for s in sessions {
+        let before = state.turnEnded[s.id] ?? state.since
+        next.turnEnded[s.id] = max(s.turnEnded, state.turnEnded[s.id] ?? 0)
+        if s.working { continue }
+        let ended = s.turnEnded > 0 ? s.turnEnded > before : state.working.contains(s.id)
+        if ended { finished.append(s.id) }
+    }
+    return (notify ? finished.sorted() : [], awake && !next.working.isEmpty, next)
 }
 
 /// Holds the display awake while `on`, through macOS's own power assertion (what

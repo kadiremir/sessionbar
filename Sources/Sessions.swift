@@ -60,6 +60,8 @@ struct Session: Identifiable, Equatable {
     let question: String?    // what it is waiting on you for, when known
     let model: String        // short label, e.g. "Opus 5.5"
     var branch: String?
+    /// When its latest turn ended (ms), where the app records that; 0 where it does not.
+    var turnEnded: Double = 0
 
     var hasFolder: Bool { folder != "No folder" && !cwd.isEmpty }
 }
@@ -147,7 +149,10 @@ func loadClaudeSessions(root: URL = sessionsRoot) -> [Session] {
         out.append(Session(id: id, source: .claude, title: title, folder: folder, cwd: cwd,
                            lastTouched: max(userAt, focused, num(d["createdAt"])), status: status,
                            question: status == .needsYou ? question : nil,
-                           model: modelLabel(d["model"] as? String), branch: nil))
+                           model: modelLabel(d["model"] as? String), branch: nil,
+                           // The app stamps a "turn edge" when a turn starts (just before the
+                           // user's message) and when it ends; only the latter is an ending.
+                           turnEnded: turnEdge > userAt ? turnEdge : 0))
     }
     return Array(out.sorted { $0.lastTouched > $1.lastTouched }.prefix(maxItems))
 }
