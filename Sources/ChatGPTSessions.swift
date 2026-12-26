@@ -1,5 +1,6 @@
-// Coding sessions of the ChatGPT desktop app (Codex), read from its local state
-// database and session logs under ~/.codex. Nothing there is modified.
+// Sessions of the ChatGPT desktop app, read from its local databases and session logs
+// under ~/.codex: coding threads from the state database, ordinary chats from the thread
+// catalog. Nothing there is modified.
 import Foundation
 import SQLite3
 
@@ -67,25 +68,15 @@ func modelName(_ raw: String?) -> String {
     return raw.hasPrefix("gpt-") ? "GPT-" + raw.dropFirst(4) : raw
 }
 
-func loadChatGPTSessions() -> [Session] {
-    guard let path = stateDatabase() else { return [] }
+/// Runs a read-only query and hands each row to `row`. Returns false if the database or
+/// the query could not be opened (for example after a schema change).
+@discardableResult
+private func query(_ path: String, _ sql: String, row: (OpaquePointer) -> Void) -> Bool {
     var db: OpaquePointer?
-    defer { sqlite3_close(db) }
-
-    // Interactive threads only: no archived ones, no empty ones, no sub-agents.
-    let sql = """
-        SELECT t.id, COALESCE(NULLIF(t.name, ''), NULLIF(t.title, ''), t.first_user_message),
-               t.cwd, t.recency_at_ms, t.updated_at_ms, t.git_branch, t.model, t.rollout_path,
-               r.first_unread_turn IS NOT NULL
-        FROM threads t LEFT JOIN thread_read_receipts r ON r.thread_id = t.id
-        WHERE t.archived = 0 AND t.preview <> '' AND t.attached_thread_parent_id IS NULL
-              AND t.source NOT LIKE '{"subagent"%'
-        ORDER BY t.recency_at_ms DESC LIMIT 200
-        """
+    var stmt: OpaquePointer?
+    defer { sqlite3_finalize(stmt); sqlite3_close(db) }
     // Read-only first, which sees the app's latest writes. If that is refused (the folder
     // is not writable for the database's shared-memory file), read the file as a snapshot.
-    var stmt: OpaquePointer?
-    defer { sqlite3_finalize(stmt) }
     let escaped = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
     for uri in ["file:\(escaped)?mode=ro", "file:\(escaped)?mode=ro&immutable=1"] {
         sqlite3_close(db)
@@ -96,29 +87,80 @@ func loadChatGPTSessions() -> [Session] {
         sqlite3_finalize(stmt)
         stmt = nil
     }
-    guard stmt != nil else { return [] }
+    guard let stmt else { return false }
+    while sqlite3_step(stmt) == SQLITE_ROW { row(stmt) }
+    return true
+}
 
-    func str(_ i: Int32) -> String? { sqlite3_column_text(stmt, i).map { String(cString: $0) } }
+private func column(_ stmt: OpaquePointer, _ i: Int32) -> String? {
+    sqlite3_column_text(stmt, i).map { String(cString: $0) }
+}
+
+private func oneLine(_ raw: String?) -> String {
+    let first = (raw ?? "").split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+    return text(first).map { $0.count > 90 ? String($0.prefix(90)) + "…" : $0 } ?? "Untitled"
+}
+
+/// Coding threads: interactive ones only, so no archived, empty or sub-agent threads.
+private func loadCodingThreads() -> [Session] {
+    guard let path = stateDatabase() else { return [] }
+    let sql = """
+        SELECT t.id, COALESCE(NULLIF(t.name, ''), NULLIF(t.title, ''), t.first_user_message),
+               t.cwd, t.recency_at_ms, t.updated_at_ms, t.git_branch, t.model, t.rollout_path,
+               r.first_unread_turn IS NOT NULL
+        FROM threads t LEFT JOIN thread_read_receipts r ON r.thread_id = t.id
+        WHERE t.archived = 0 AND t.preview <> '' AND t.attached_thread_parent_id IS NULL
+              AND t.source NOT LIKE '{"subagent"%'
+        ORDER BY t.recency_at_ms DESC LIMIT 200
+        """
     let imported = importedThreads()
     let now = Date().timeIntervalSince1970 * 1000
     var out: [Session] = []
-    while sqlite3_step(stmt) == SQLITE_ROW, out.count < maxItems {
-        guard let id = str(0) else { continue }
+    query(path, sql) { stmt in
+        guard out.count < maxItems, let id = column(stmt, 0) else { return }
         let recency = sqlite3_column_double(stmt, 3), updated = sqlite3_column_double(stmt, 4)
         // Skip imported Claude sessions unless they were carried on in ChatGPT afterwards.
-        if let at = imported[id], recency <= at * 1000 { continue }
+        if let at = imported[id], recency <= at * 1000 { return }
 
-        let cwd = str(2) ?? ""
+        let cwd = column(stmt, 2) ?? ""
         var folder = (cwd as NSString).lastPathComponent
         if folder.isEmpty { folder = "No folder" }
-        let firstLine = (str(1) ?? "").split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
-        let title = text(firstLine).map { $0.count > 90 ? String($0.prefix(90)) + "…" : $0 } ?? "Untitled"
-
         var status: Status = sqlite3_column_int(stmt, 8) != 0 ? .unread : .idle
-        if now - updated < 3_600_000, let log = str(7), isWorking(log: log) { status = .working }
-        out.append(Session(id: id, source: .chatGPT, title: title, folder: folder, cwd: cwd,
+        if now - updated < 3_600_000, let log = column(stmt, 7), isWorking(log: log) { status = .working }
+        out.append(Session(id: id, source: .chatGPT, title: oneLine(column(stmt, 1)), folder: folder, cwd: cwd,
                            lastTouched: max(recency, status == .working ? updated : 0), status: status,
-                           question: nil, model: modelName(str(6)), branch: text(str(5))))
+                           question: nil, model: modelName(column(stmt, 6)), branch: text(column(stmt, 5))))
     }
     return out
+}
+
+/// Ordinary chats, from the catalog the app keeps of the account's conversations. A chat
+/// counts as working while the app lists it among its active turns.
+private func loadChats() -> [Session] {
+    let path = codexHome.appendingPathComponent("sqlite/codex.db").path
+    guard FileManager.default.fileExists(atPath: path) else { return [] }
+    var active: Set<String> = []
+    let cutoff = (Date().timeIntervalSince1970 - 600) * 1000
+    query(path, "SELECT thread_id FROM active_chat_turns WHERE observed_at_ms > \(Int(cutoff))") { stmt in
+        if let id = column(stmt, 0) { active.insert(id) }
+    }
+    let sql = """
+        SELECT thread_id, display_title, MAX(source_recency_at, source_updated_at)
+        FROM local_thread_catalog
+        WHERE source_kind = 'chatgpt' AND missing_candidate = 0
+        ORDER BY 3 DESC LIMIT \(maxItems)
+        """
+    var out: [Session] = []
+    query(path, sql) { stmt in
+        guard let id = column(stmt, 0) else { return }
+        out.append(Session(id: id, source: .chatGPT, title: oneLine(column(stmt, 1)), folder: "Chat", cwd: "",
+                           lastTouched: sqlite3_column_double(stmt, 2) * 1000,
+                           status: active.contains(id) ? .working : .idle,
+                           question: nil, model: "", branch: nil))
+    }
+    return out
+}
+
+func loadChatGPTSessions() -> [Session] {
+    Array((loadCodingThreads() + loadChats()).sorted { $0.lastTouched > $1.lastTouched }.prefix(maxItems))
 }

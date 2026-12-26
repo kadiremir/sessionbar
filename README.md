@@ -1,7 +1,7 @@
 # Sessionbar
 
 Unofficial macOS menu-bar companion for Claude Code sessions in the Claude desktop app,
-and for coding sessions in the ChatGPT desktop app. Not affiliated with Anthropic or OpenAI.
+and for chats and coding sessions in the ChatGPT desktop app. Not affiliated with Anthropic or OpenAI.
 
 The Claude app's sidebar groups sessions by project folder, which makes it hard to find
 the chat you started a few minutes ago. This puts your **10 most recent sessions, across
@@ -54,11 +54,13 @@ Nothing is written to either app's data.
 `claude://claude.ai/epitaxy/<session-id>`. Status is inferred from timestamps in those
 records, so it is approximate: a session waiting on a permission prompt may show as working.
 
-**ChatGPT** — the thread list in `~/.codex/state_<n>.sqlite` (title, folder, branch, model,
-read state), opened with `codex://threads/<thread-id>`. A thread counts as working when
-its session log ends inside a task. Sub-agent threads are left out, and so are the copies
+**ChatGPT** — coding threads from the thread list in `~/.codex/state_<n>.sqlite` (title,
+folder, branch, model, read state) and ordinary chats from the conversation catalog in
+`~/.codex/sqlite/codex.db`, both opened with `codex://threads/<thread-id>`. A coding
+thread counts as working when its session log ends inside a task, a chat while the app
+lists it among its active turns. Sub-agent threads are left out, and so are the copies
 ChatGPT imports from Claude Code, unless you carried one on in ChatGPT. There is no
-"waiting on you" signal for ChatGPT threads, and ordinary (non-coding) chats are not listed.
+"waiting on you" signal for ChatGPT, and chats have no unread state.
 
 App icons are taken from the installed apps at run time; none are bundled.
 
