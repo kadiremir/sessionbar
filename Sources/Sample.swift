@@ -25,7 +25,7 @@ func sampleSessions() -> [Session] {
 
 /// `signedOut` shows the hint the Claude row carries when there is no login to read.
 func sampleUsages(signedOut: Bool = false) -> [Usage] {
-    [signedOut ? Usage(source: .claude, fiveHour: nil, week: nil, updated: Date(), problem: "Sign in from Terminal to see limits") :
+    [signedOut ? Usage(source: .claude, fiveHour: nil, week: nil, updated: Date(), problem: "Sign in to see limits") :
      Usage(source: .claude, fiveHour: UsageWindow(left: 62, resets: Date().addingTimeInterval(6500)),
            week: UsageWindow(left: 18, resets: Date().addingTimeInterval(200_000)), updated: Date()),
      Usage(source: .chatGPT, fiveHour: UsageWindow(left: 88, resets: Date().addingTimeInterval(9000)),

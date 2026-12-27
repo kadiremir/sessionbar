@@ -104,7 +104,7 @@ private func fetchChatGPTLimits(_ binary: String) -> [String: Any]? {
 /// The Terminal command that signs Claude Code in, for the panel's "copy" button.
 let claudeSignInCommand = #""$(ls -d ~/Library/Application\ Support/Claude/claude-code/*/*/claude.app/Contents/MacOS/claude | tail -1)" auth login"#
 
-private let signInHint = "Sign in from Terminal to see limits"
+private let signInHint = "Sign in to see limits"
 
 /// The Claude Code command-line tool: the newest one inside the Claude desktop app's
 /// support folder, or one installed separately.
@@ -214,7 +214,7 @@ private func fetchClaudeUsage() -> Fetched {
     switch login {
     case .missing(let failure): return Fetched(failure: failure)
     case .expired:
-        return Fetched(failure: UsageFailure(hint: "Sign-in expired · sign in from Terminal again",
+        return Fetched(failure: UsageFailure(hint: "Sign-in expired · sign in again",
                                              detail: "the Claude Code login has expired"))
     case .ok(let t, let e): (token, expires) = (t, e)
     }
@@ -240,7 +240,7 @@ private func fetchClaudeUsage() -> Fetched {
     done.wait()
 
     if status == 401 || status == 403 {
-        return Fetched(failure: UsageFailure(hint: "Sign-in no longer valid · sign in from Terminal again",
+        return Fetched(failure: UsageFailure(hint: "Sign-in no longer valid · sign in again",
                                              detail: "the usage service refused the login (HTTP \(status!))"), loginExpires: expires)
     }
     if status == 429 {
@@ -339,6 +339,31 @@ func refreshLiveUsage(maxAge: TimeInterval, done: @escaping () -> Void) {
                 if source == .claude { claudeLoginExpires = fetched.loginExpires }
                 done()
             }
+        }
+    }
+}
+
+/// True while the sign-in started from the panel is waiting for the browser.
+private(set) var claudeSignInRunning = false
+
+/// Whether the panel can offer a Sign in button: it needs the Claude Code tool.
+var canSignInClaude: Bool { claudeTool() != nil }
+
+/// Signs Claude Code in the way its own command does: the tool opens the browser, the
+/// person approves there, and the tool saves the login in the Keychain. Sessionbar never
+/// sees the login. Gives up after five minutes. `changed` runs when the state changes.
+func startClaudeSignIn(changed: @escaping () -> Void) {
+    guard !claudeSignInRunning, let tool = claudeTool() else { return }
+    claudeSignInRunning = true
+    changed()
+    DispatchQueue.global(qos: .userInitiated).async {
+        _ = runTool(tool, ["auth", "login", "--claudeai"], timeout: 300, directory: FileManager.default.temporaryDirectory)
+        DispatchQueue.main.async {
+            claudeSignInRunning = false
+            fetchedAt[.claude] = nil
+            notBefore[.claude] = nil
+            changed()
+            refreshLiveUsage(maxAge: 0, done: changed)
         }
     }
 }

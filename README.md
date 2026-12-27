@@ -71,7 +71,7 @@ Everything is optional. A feature whose requirement is missing is simply hidden.
 | ChatGPT chats and coding sessions | The ChatGPT desktop app in `/Applications`, signed in. |
 | Opening a session by clicking it | The app it belongs to. |
 | ChatGPT usage limits | The ChatGPT desktop app, signed in. Nothing else. |
-| Claude usage limits | A one-time sign-in from Terminal (next section). |
+| Claude usage limits | A one-time sign-in, one click in the panel (next section). |
 | Git branch on a row | `git`, which comes with the command-line tools. Folders under Desktop, Documents and Downloads are skipped to avoid macOS permission prompts. |
 | Launch at login | Sessionbar installed in `~/Applications` or `/Applications`. |
 
@@ -81,27 +81,31 @@ The Claude desktop app keeps its sign-in to itself, so Sessionbar cannot borrow 
 app does contain the Claude Code command-line tool, though, and that tool can sign in
 once and save a login other tools can read. There is nothing to install.
 
-1. Run this in Terminal:
-
-   ```sh
-   "$(ls -d ~/Library/Application\ Support/Claude/claude-code/*/*/claude.app/Contents/MacOS/claude | tail -1)" auth login
-   ```
+1. Open Sessionbar and click **Sign in** on the Claude row. Sessionbar starts that
+   tool's own sign-in, which opens your browser.
 
 2. Approve it in the browser, with the same account you use in the Claude app. If macOS
    asks whether the tool may save to the Keychain, allow it.
 
-3. Open Sessionbar. The Claude row appears within a minute.
+3. The Claude row fills in within a minute. Sessionbar never sees the login: the tool
+   saves it, and Sessionbar reads it from the Keychain like any other program would.
 
-If you already have the `claude` command installed, `claude auth login` does the same.
+Prefer Terminal? This does the same:
 
-Until you sign in, the Claude row tells you so and offers the command to copy:
+```sh
+"$(ls -d ~/Library/Application\ Support/Claude/claude-code/*/*/claude.app/Contents/MacOS/claude | tail -1)" auth login
+```
+
+If you already have the `claude` command installed, `claude auth login` works too.
+
+Until you sign in, the Claude row tells you so and offers the button:
 
 <p><img src="docs/panel-signed-out.png" width="340" alt="Sessionbar with the Claude sign-in hint"></p>
 
 > **Good to know:** this login lasts about 8 hours. When it runs out, Sessionbar has
 > Claude Code renew it by sending one tiny request (a one-word reply from the smallest
 > model, nothing saved); if that does not work, the row shows "Sign-in expired" with
-> the command to copy, rather than old numbers.
+> the Sign in button, rather than old numbers.
 
 ## Usage limits, in detail
 

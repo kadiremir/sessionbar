@@ -347,6 +347,9 @@ struct WatchSwitch: View {
     }
 }
 
+/// Set by the app: re-reads the usage rows after something changed them.
+var onUsageChanged: () -> Void = {}
+
 struct UsageRow: View {
     let usage: Usage
     @StateObject private var copied = Flag()
@@ -360,7 +363,14 @@ struct UsageRow: View {
             if let problem = usage.problem {
                 Text(problem).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                 Spacer(minLength: 0)
-                if usage.source == .claude {
+                if usage.source == .claude, canSignInClaude {
+                    Button(claudeSignInRunning ? "Waiting for browser…" : "Sign in") {
+                        startClaudeSignIn { onUsageChanged() }
+                    }
+                    .buttonStyle(.plain).font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(claudeSignInRunning ? AnyShapeStyle(.secondary) : AnyShapeStyle(brand))
+                    .disabled(claudeSignInRunning)
+                } else if usage.source == .claude {
                     Button(copied.on ? "Copied" : "Copy command") {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(claudeSignInCommand, forType: .string)

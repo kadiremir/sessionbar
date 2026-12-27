@@ -47,6 +47,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var height: CGFloat = 420
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        onUsageChanged = { [weak self] in self?.store.usages = loadUsages() }
         if let b = item.button {
             b.image = spark
             b.target = self
