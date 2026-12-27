@@ -82,6 +82,35 @@ func runSelfTest() -> Bool {
     check("Claude login: unreadable contents count as missing",
           claudeLoginState(fromKeychain: Data("nope".utf8), now: now) == "missing")
 
+    // Claude desktop login: decrypt the app's own sealed token and pick the usable one.
+    func state(_ l: Login) -> String {
+        switch l { case .ok: return "ok"; case .expired: return "expired"; case .missing: return "missing" }
+    }
+    func token(_ l: Login) -> String? { if case .ok(let t, _) = l { return t } else { return nil } }
+    let dkey = deriveElectronKey(password: "test-safe-storage-password")
+    check("Desktop: a value round-trips through the Electron seal",
+          electronDecrypt(electronEncryptForTest(Data("hello".utf8), key: dkey), key: dkey) == Data("hello".utf8))
+    check("Desktop: the wrong key does not decrypt",
+          electronDecrypt(electronEncryptForTest(Data("hello".utf8), key: dkey), key: deriveElectronKey(password: "other")) != Data("hello".utf8))
+    func config(_ cache: [String: Any], key kname: String = "oauth:tokenCacheV2") -> Data {
+        let sealed = electronEncryptForTest(try! JSONSerialization.data(withJSONObject: cache), key: dkey)
+        return try! JSONSerialization.data(withJSONObject: [kname: sealed])
+    }
+    check("Desktop: a single sealed login is read",
+          token(claudeDesktopLogin(fromConfig: config(["claudeAiOauth": ["accessToken": "d", "expiresAt": future]]), key: dkey, now: now)) == "d")
+    check("Desktop: an expired sealed login is not used",
+          state(claudeDesktopLogin(fromConfig: config(["claudeAiOauth": ["accessToken": "d", "expiresAt": past]]), key: dkey, now: now)) == "expired")
+    let multi: [String: Any] = [
+        "acct:me|cli:org:api:user:inference": ["token": "sk-ant-inference", "expiresAt": future + 9999],
+        "acct:me|cli:org:api:user:profile":   ["token": "sk-ant-profile",   "expiresAt": future],
+    ]
+    check("Desktop: among several logins the user:profile one is chosen",
+          token(claudeDesktopLogin(fromConfig: config(multi), key: dkey, now: now)) == "sk-ant-profile")
+    check("Desktop: the legacy cache key is read when V2 is absent",
+          token(claudeDesktopLogin(fromConfig: config(["claudeAiOauth": ["accessToken": "d", "expiresAt": future]], key: "oauth:tokenCache"), key: dkey, now: now)) == "d")
+    check("Desktop: a config without a cache key counts as missing",
+          state(claudeDesktopLogin(fromConfig: keychain(["something": "else"]), key: dkey, now: now)) == "missing")
+
     // Deleted and archived sessions must drop out of the list, for both apps.
     let fm = FileManager.default
     let tmp = fm.temporaryDirectory.appendingPathComponent("sessionbar-selftest-\(ProcessInfo.processInfo.processIdentifier)")

@@ -71,26 +71,27 @@ Everything is optional. A feature whose requirement is missing is simply hidden.
 | ChatGPT chats and coding sessions | The ChatGPT desktop app in `/Applications`, signed in. |
 | Opening a session by clicking it | The app it belongs to. |
 | ChatGPT usage limits | The ChatGPT desktop app, signed in. Nothing else. |
-| Claude usage limits | A one-time sign-in, one click in the panel (next section). |
+| Claude usage limits | The Claude desktop app, signed in — read automatically, with one Keychain "Allow" the first time. A Sign in button is the fallback (next section). |
 | Git branch on a row | `git`, which comes with the command-line tools. Folders under Desktop, Documents and Downloads are skipped to avoid macOS permission prompts. |
 | Launch at login | Sessionbar installed in `~/Applications` or `/Applications`. |
 
-### One-time sign-in for Claude usage limits
+### Claude usage limits
 
-The Claude desktop app keeps its sign-in to itself, so Sessionbar cannot borrow it. The
-app does contain the Claude Code command-line tool, though, and that tool can sign in
-once and save a login other tools can read. There is nothing to install.
+With the Claude desktop app signed in, there is **nothing to do**. Sessionbar reads the
+limits automatically: the app seals its own login in its config, and macOS holds the key
+that unseals it. The first time Sessionbar reaches for that key, macOS shows one Keychain
+dialog — click **Always Allow** and it never asks again. Sessionbar never sees, stores or
+sends the login; it only unseals it in memory to ask for the figures, the same way the
+Claude app itself does. Everything it reads is read-only.
 
-1. Open Sessionbar and click **Sign in** on the Claude row. Sessionbar starts that
-   tool's own sign-in, which opens your browser.
+If that Keychain dialog keeps rejecting your Mac password, your "login" keychain is out of
+sync with your account password (it happens after a password change). Fix it in **Keychain
+Access → Edit → Change Password for Keychain "login"**, or use the fallback below.
 
-2. Approve it in the browser, with the same account you use in the Claude app. If macOS
-   asks whether the tool may save to the Keychain, allow it.
-
-3. The Claude row fills in within a minute. Sessionbar never sees the login: the tool
-   saves it, and Sessionbar reads it from the Keychain like any other program would.
-
-Prefer Terminal? This does the same:
+**Fallback — a one-time sign-in.** If the automatic read is unavailable (no desktop app,
+or you declined the Keychain dialog), the Claude row shows a **Sign in** button. It starts
+the bundled Claude Code tool's own sign-in, which opens your browser; approve it and the
+row fills in. In Terminal the same thing is:
 
 ```sh
 "$(ls -d ~/Library/Application\ Support/Claude/claude-code/*/*/claude.app/Contents/MacOS/claude | tail -1)" auth login
@@ -98,7 +99,7 @@ Prefer Terminal? This does the same:
 
 If you already have the `claude` command installed, `claude auth login` works too.
 
-Until you sign in, the Claude row tells you so and offers the button:
+When neither is set up, the Claude row tells you so and offers the button:
 
 <p><img src="docs/panel-signed-out.png" width="340" alt="Sessionbar with the Claude sign-in hint"></p>
 

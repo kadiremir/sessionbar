@@ -104,7 +104,7 @@ private func fetchChatGPTLimits(_ binary: String) -> [String: Any]? {
 /// The Terminal command that signs Claude Code in, for the panel's "copy" button.
 let claudeSignInCommand = #""$(ls -d ~/Library/Application\ Support/Claude/claude-code/*/*/claude.app/Contents/MacOS/claude | tail -1)" auth login"#
 
-private let signInHint = "Sign in to see limits"
+let signInHint = "Sign in to see limits"
 
 /// The Claude Code command-line tool: the newest one inside the Claude desktop app's
 /// support folder, or one installed separately.
@@ -143,7 +143,7 @@ func runTool(_ path: String, _ arguments: [String], timeout: TimeInterval = 15, 
     return process.terminationStatus == 0 ? data : nil
 }
 
-private enum Login {
+enum Login {
     case ok(token: String, expires: Date?)
     case expired
     case missing(UsageFailure)
@@ -183,7 +183,7 @@ func claudeLoginState(fromKeychain data: Data, now: Date) -> String {
     }
 }
 
-private let isoFormats: [ISO8601DateFormatter] = {
+let isoFormats: [ISO8601DateFormatter] = {
     let options: [ISO8601DateFormatter.Options] = [[.withInternetDateTime, .withFractionalSeconds], [.withInternetDateTime]]
     return options.map {
         let f = ISO8601DateFormatter()
@@ -198,7 +198,8 @@ private var lastRenewal = Date.distantPast  // touched only by the Claude lookup
 /// not a public API: it can change or stop working without notice. Blocks; call it off the
 /// main thread.
 private func fetchClaudeUsage() -> Fetched {
-    var login = claudeLogin()
+    var login = claudeDesktopLogin()
+    if case .ok = login {} else { login = claudeLogin() }
     if case .expired = login, Date().timeIntervalSince(lastRenewal) > 600, let tool = claudeTool() {
         // An expired login is Claude Code's to renew, and it only does so when it has a
         // request to make ("auth status" does not). So ask it one tiny question, in an empty

@@ -405,6 +405,19 @@ signal(SIGPIPE, SIG_IGN)
 
 if CommandLine.arguments.contains("--self-test") { exit(runSelfTest() ? 0 : 1) }
 
+// Debug: report whether the Claude desktop app's own login can be read, and when it
+// expires — never the token itself. Triggers the one-time Keychain prompt on first use.
+if CommandLine.arguments.contains("--claude-desktop-check") {
+    switch claudeDesktopLogin() {
+    case .ok(_, let expires):
+        let when = expires.map { "expires in \(Int($0.timeIntervalSinceNow / 60)) min" } ?? "no expiry given"
+        print("Claude desktop login: readable, \(when)")
+    case .expired: print("Claude desktop login: readable but expired")
+    case .missing(let f): print("Claude desktop login: not read (\(f.detail))")
+    }
+    exit(0)
+}
+
 if CommandLine.arguments.contains("--print") {
     for s in loadSessions() {
         print("\(s.status.dot) \(s.source.rawValue) | \(s.title) | \(s.folder) | \(s.branch ?? "-") | \(s.model) | \(ago(s.lastTouched)) | \(s.id)")
