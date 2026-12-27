@@ -154,7 +154,8 @@ func loadCodingThreads(database: String? = stateDatabase(), history: String? = h
 }
 
 /// Ordinary chats, from the catalog the app keeps of the account's conversations. A chat
-/// counts as working while the app lists it among its active turns.
+/// counts as working while the app lists it among its active turns, which it rarely does:
+/// a reply in progress usually leaves no trace, but its end does (see `turnEnded` below).
 /// A chat deleted in the app is removed from the catalog or flagged there as missing; both
 /// drop out.
 func loadChats(database: String = codexHome.appendingPathComponent("sqlite/codex.db").path) -> [Session] {
@@ -166,7 +167,7 @@ func loadChats(database: String = codexHome.appendingPathComponent("sqlite/codex
         if let id = column(stmt, 0) { active.insert(id) }
     }
     let sql = """
-        SELECT thread_id, display_title, MAX(source_recency_at, source_updated_at)
+        SELECT thread_id, display_title, MAX(source_recency_at, source_updated_at), source_updated_at
         FROM local_thread_catalog
         WHERE source_kind = 'chatgpt' AND missing_candidate = 0
         ORDER BY 3 DESC LIMIT \(maxItems)
@@ -177,7 +178,10 @@ func loadChats(database: String = codexHome.appendingPathComponent("sqlite/codex
         out.append(Session(id: id, source: .chatGPT, title: oneLine(column(stmt, 1)), folder: "Chat", cwd: "",
                            lastTouched: sqlite3_column_double(stmt, 2) * 1000,
                            status: active.contains(id) ? .working : .idle,
-                           question: nil, model: "", branch: nil))
+                           question: nil, model: "", branch: nil,
+                           // The app stamps a chat as updated when a reply has finished, not
+                           // when the message is sent, so this is the end of its latest turn.
+                           turnEnded: active.contains(id) ? 0 : sqlite3_column_double(stmt, 3) * 1000))
     }
     return out
 }

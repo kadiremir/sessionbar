@@ -134,8 +134,9 @@ switch them off; a switch that is on turns indigo and shows its name.
 
 - **Cup** — holds the display awake through macOS's own power setting (the one
   `caffeinate -d` uses) for as long as any session is working. Sessionbar must be running.
-- **Bell** — whenever a Claude session or a ChatGPT coding session stops, a small popup appears under the menu bar with a
-  sound. Click it to jump to the session. It says *Finished* or *Waiting on you*.
+- **Bell** — whenever a Claude session, a ChatGPT coding session or an ordinary ChatGPT
+  chat finishes, a small popup appears under the menu bar with a sound. Click it to jump
+  to the session. It says *Finished* or *Waiting on you*.
 
 ## Is it safe?
 
@@ -158,8 +159,10 @@ working.
 folder, branch, model, read state) and ordinary chats from the conversation catalog in
 `~/.codex/sqlite/codex.db`, both opened with `codex://threads/<thread-id>`. A coding
 thread counts as working when its session log ends inside a task. Ordinary chats never
-show as working: the app keeps no local record of a reply being written, so the bell
-cannot announce them either. Sub-agent threads are left out, and so are the copies
+show as working, so the cup does not cover them: the app keeps no local record of a
+reply being written. It does stamp the chat as updated when the reply has finished, and
+the bell announces that. The end of a coding turn comes from
+`~/.codex/thread_history_<n>.sqlite`. Sub-agent threads are left out, and so are the copies
 ChatGPT imports from Claude Code, unless you carried one on in ChatGPT. There is no
 "waiting on you" signal for ChatGPT, and chats have no unread state.
 

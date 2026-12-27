@@ -173,6 +173,19 @@ func runSelfTest() -> Bool {
     check("ChatGPT chats: all present chats are listed", loadChats(database: catalog).count == 3)
     sql(catalog, "DELETE FROM local_thread_catalog WHERE thread_id = 'c2'; UPDATE local_thread_catalog SET missing_candidate = 1 WHERE thread_id = 'c3'")
     check("ChatGPT chats: deleted and missing chats disappear", loadChats(database: catalog).map(\.title) == ["keep"])
+    // A chat reply: nothing is recorded while it is written, then the chat's update stamp
+    // moves to the moment it finished.
+    func chats() -> [Watched] { loadChats(database: catalog).map { Watched(id: $0.id, working: $0.status == .working, turnEnded: $0.turnEnded) } }
+    var chatBell = watchOutcome(chats(), state: WatchState(since: 60_000), now: 70_000, awake: false, notify: true)
+    check("ChatGPT chats: a chat last updated before the previous look is not announced", chatBell.finished.isEmpty)
+    sql(catalog, "UPDATE local_thread_catalog SET source_updated_at = 75, source_recency_at = 75 WHERE thread_id = 'c1'")
+    chatBell = watchOutcome(chats(), state: chatBell.state, now: 76_000, awake: false, notify: true)
+    check("ChatGPT chats: a reply that has just finished is announced", chatBell.finished == ["c1"])
+    chatBell = watchOutcome(chats(), state: chatBell.state, now: 81_000, awake: false, notify: true)
+    check("ChatGPT chats: and only once", chatBell.finished.isEmpty)
+    sql(catalog, "INSERT INTO local_thread_catalog VALUES ('c4','new',90,90,'chatgpt',0)")
+    chatBell = watchOutcome(chats(), state: chatBell.state, now: 91_000, awake: false, notify: true)
+    check("ChatGPT chats: a new chat is announced when its first reply finishes", chatBell.finished == ["c4"])
 
     // The cup and the bell.
     func w(_ id: String, _ working: Bool, _ ended: Double = 0) -> Watched { Watched(id: id, working: working, turnEnded: ended) }
