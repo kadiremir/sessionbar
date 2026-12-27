@@ -127,8 +127,9 @@ private func claudeTool() -> String? {
 }
 
 /// Runs a tool and returns its output, or nil if it failed or ran past `timeout` seconds.
-func runTool(_ path: String, _ arguments: [String], timeout: TimeInterval = 15) -> Data? {
+func runTool(_ path: String, _ arguments: [String], timeout: TimeInterval = 15, directory: URL? = nil) -> Data? {
     let process = Process()
+    process.currentDirectoryURL = directory
     process.executableURL = URL(fileURLWithPath: path)
     process.arguments = arguments
     let output = Pipe()
@@ -199,10 +200,14 @@ private var lastRenewal = Date.distantPast  // touched only by the Claude lookup
 private func fetchClaudeUsage() -> Fetched {
     var login = claudeLogin()
     if case .expired = login, Date().timeIntervalSince(lastRenewal) > 600, let tool = claudeTool() {
-        // An expired login is Claude Code's to renew. Ask the tool for its status, which
-        // lets it renew what it owns, then look again. Best effort, at most every 10 minutes.
+        // An expired login is Claude Code's to renew, and it only does so when it has a
+        // request to make ("auth status" does not). So ask it one tiny question, in an empty
+        // folder, saving nothing, then look again. Best effort, at most every 10 minutes;
+        // a renewed login lasts about 8 hours.
         lastRenewal = Date()
-        _ = runTool(tool, ["auth", "status"], timeout: 20)
+        _ = runTool(tool, ["-p", "Reply with the single word ok", "--model", "haiku",
+                           "--no-session-persistence", "--tools", ""],
+                    timeout: 60, directory: FileManager.default.temporaryDirectory)
         login = claudeLogin()
     }
     let token: String, expires: Date?

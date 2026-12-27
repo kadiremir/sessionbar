@@ -317,7 +317,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         toggle()
         wait(0.6)
-        check("Clicking the menu bar icon opens the panel", panel.isVisible && panel.alphaValue > 0.9)
+        // A locked Mac shows no windows at all, so this one cannot be judged then.
+        let locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
+        if locked { print("skip  Clicking the menu bar icon opens the panel (the screen is locked)") }
+        else { check("Clicking the menu bar icon opens the panel", panel.isVisible && panel.alphaValue > 0.9) }
         if let screen = item.button?.window?.screen {
             check("The panel is inside the screen, below the menu bar",
                   screen.frame.contains(panel.frame) && panel.frame.maxY <= screen.visibleFrame.maxY + 1)

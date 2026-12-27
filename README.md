@@ -98,8 +98,9 @@ Until you sign in, the Claude row tells you so and offers the command to copy:
 
 <p><img src="docs/panel-signed-out.png" width="340" alt="Sessionbar with the Claude sign-in hint"></p>
 
-> **Good to know:** this login lasts about 8 hours. When it runs out, Sessionbar asks
-> Claude Code to renew it; if that does not work, the row shows "Sign-in expired" with
+> **Good to know:** this login lasts about 8 hours. When it runs out, Sessionbar has
+> Claude Code renew it by sending one tiny request (a one-word reply from the smallest
+> model, nothing saved); if that does not work, the row shows "Sign-in expired" with
 > the command to copy, rather than old numbers.
 
 ## Usage limits, in detail
