@@ -152,6 +152,14 @@ func runSelfTest() -> Bool {
           Set(loadCodingThreads(database: state).map(\.title)) == ["keep", "gone"])
     sql(state, "DELETE FROM threads WHERE id = 'selftest-t2'")
     check("ChatGPT threads: a deleted thread disappears", loadCodingThreads(database: state).map(\.title) == ["keep"])
+    let history = tmp.appendingPathComponent("thread_history_1.sqlite").path
+    let nowS = Int(Date().timeIntervalSince1970)
+    sql(history, "CREATE TABLE thread_turns (thread_id TEXT, turn_id TEXT, completed_at INTEGER); INSERT INTO thread_turns VALUES ('k', 'a', \(nowS - 90)), ('k', 'b', \(nowS - 30)), ('old', 'c', \(nowS - 200_000));")
+    let ends = turnEnds(database: history)
+    check("ChatGPT threads: the latest end of turn is read, old ones are left out",
+          ends["k"] == Double(nowS - 30) * 1000 && ends["old"] == nil)
+    check("ChatGPT threads: no turn records means no stamps, not a failure",
+          turnEnds(database: tmp.appendingPathComponent("none.sqlite").path).isEmpty)
 
     let catalog = tmp.appendingPathComponent("codex.db").path
     sql(catalog, """

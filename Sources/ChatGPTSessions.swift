@@ -7,13 +7,28 @@ import SQLite3
 let codexHome = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
 
 /// The newest state_<n>.sqlite; the number changes with the app's schema version.
-func stateDatabase() -> String? {
+func stateDatabase() -> String? { newestDatabase("state_") }
+
+/// Where the app keeps each thread's turns, with the time each one ended.
+func historyDatabase() -> String? { newestDatabase("thread_history_") }
+
+private func newestDatabase(_ prefix: String) -> String? {
     let names = (try? FileManager.default.contentsOfDirectory(atPath: codexHome.path)) ?? []
     let versions = names.compactMap { n -> (Int, String)? in
-        guard n.hasPrefix("state_"), n.hasSuffix(".sqlite"), let v = Int(n.dropFirst(6).dropLast(7)) else { return nil }
+        guard n.hasPrefix(prefix), n.hasSuffix(".sqlite"), let v = Int(n.dropFirst(prefix.count).dropLast(7)) else { return nil }
         return (v, n)
     }
     return versions.max { $0.0 < $1.0 }.map { codexHome.appendingPathComponent($0.1).path }
+}
+
+/// When each thread's latest turn ended (ms), for turns that ended in the last day.
+func turnEnds(database: String? = historyDatabase(), now: Double = Date().timeIntervalSince1970) -> [String: Double] {
+    guard let path = database else { return [:] }
+    var ends: [String: Double] = [:]
+    query(path, "SELECT thread_id, MAX(completed_at) FROM thread_turns WHERE completed_at > \(Int(now - 86_400)) GROUP BY thread_id") { stmt in
+        if let id = column(stmt, 0) { ends[id] = sqlite3_column_double(stmt, 1) * 1000 }
+    }
+    return ends
 }
 
 /// Threads ChatGPT imported from Claude Code, with the time of their latest import (seconds).
@@ -103,7 +118,7 @@ private func oneLine(_ raw: String?) -> String {
 
 /// Coding threads: interactive ones only, so no archived, empty or sub-agent threads.
 /// A thread deleted in the app loses its row and an archived one is flagged; both drop out.
-func loadCodingThreads(database: String? = stateDatabase()) -> [Session] {
+func loadCodingThreads(database: String? = stateDatabase(), history: String? = historyDatabase()) -> [Session] {
     guard let path = database else { return [] }
     let sql = """
         SELECT t.id, COALESCE(NULLIF(t.name, ''), NULLIF(t.title, ''), t.first_user_message),
@@ -115,6 +130,7 @@ func loadCodingThreads(database: String? = stateDatabase()) -> [Session] {
         ORDER BY t.recency_at_ms DESC LIMIT 200
         """
     let imported = importedThreads()
+    let ends = turnEnds(database: history)
     let now = Date().timeIntervalSince1970 * 1000
     var out: [Session] = []
     query(path, sql) { stmt in
@@ -130,7 +146,9 @@ func loadCodingThreads(database: String? = stateDatabase()) -> [Session] {
         if now - updated < 3_600_000, let log = column(stmt, 7), isWorking(log: log) { status = .working }
         out.append(Session(id: id, source: .chatGPT, title: oneLine(column(stmt, 1)), folder: folder, cwd: cwd,
                            lastTouched: max(recency, status == .working ? updated : 0), status: status,
-                           question: nil, model: modelName(column(stmt, 6)), branch: text(column(stmt, 5))))
+                           question: nil, model: modelName(column(stmt, 6)), branch: text(column(stmt, 5)),
+                           // Lets the bell catch a turn too short to have been seen working.
+                           turnEnded: status == .working ? 0 : ends[id] ?? 0))
     }
     return out
 }
